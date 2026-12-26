@@ -253,5 +253,6 @@ export function createLedger(onChange=()=>{}){
    const p=cache.profiles.find(x=>x.id===actor&&x.version===version);
    return p?.sections?structuredClone(p):null;
  }
- return {rankProfile,bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
+ const selectedPath=s=>ready&&matches(s)?[...cache.path]:null;
+ return {selectedPath,rankProfile,bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
 }

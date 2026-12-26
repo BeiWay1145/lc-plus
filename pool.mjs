@@ -12,6 +12,8 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  let cooldown=0,wake,retryAfterSource=null;
  const blocked=refused,history=new Map();
  const receipts=new Map();
+ // A logical result can be stale while its external HTTP request still owns a slot.
+ const following=new Map(),late=new Map();
  const totals=Object.fromEntries(callKinds.map(kind=>[kind,{
    requested:0,reserved:0,sent:0,started:0,startedUnknown:0,settled:0,truncated:0,usageMissing:0,
    terminal:{success:0,no_change:0,finished:0,failed:0,rate_limited:0,timeout:0,cancelled:0,stale:0},
@@ -42,17 +44,20 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  }
  const state=x=>({status:x.ticket.status,stage:x.sent?'sent':x.cost?'reserved':'queued',sent:!!x.sent,usage:null,retryAt:null});
  function ticketState(id){
-   const x=active.get(id)??queue.find(q=>q.id===id&&!q.finished);
-   return structuredClone(x?state(x):history.get(id)??{status:'unknown'});
+   const x=following.get(id)??active.get(id)??queue.find(q=>q.id===id&&!q.finished);
+   return structuredClone(x&&!x.finished?state(x):history.get(id)??{status:'unknown'});
  }
- function limited(x,delay,actual,source,details){
+ function cool(delay,source){
    const ms=Number.isFinite(delay)&&delay>=0?Math.max(1000,Math.ceil(delay)):60000;
    const until=Date.now()+Math.min(2147483647,ms);
    if(until>=cooldown){
      cooldown=until;
      retryAfterSource=Number.isFinite(delay)&&delay>=0?(source==='header'?'header':'reported'):'default';
    }
-   return done(x,'rate_limited',{retryAt:cooldown,retryAfterSource,usage:actual,finish_reason:details?.finish_reason,started:details?.started});
+   return {retryAt:cooldown,retryAfterSource};
+ }
+ function limited(x,delay,actual,source,details){
+   return done(x,'rate_limited',{...cool(delay,source),usage:actual,finish_reason:details?.finish_reason,started:details?.started});
  }
  function usageOf(raw){
    const data={};
@@ -67,31 +72,61 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    [rpm,concurrency,tpm]=limits;
    queueMicrotask(pump);
  }
+ function account(x,value){
+   const r=x.receipt,counts=totals[r.kind],usage=usageOf(value.usage);
+   if(x.reserve)markStarted(x,value.started);
+   if(usage?.total_tokens!==undefined)x.cost.tokens=usage.total_tokens;
+   const finishReason=finishReasons.has(value.finish_reason)?value.finish_reason:null;
+   const missingUsage=tokenFields.filter(field=>!Object.hasOwn(usage??{},field));
+   Object.assign(r,{usage,missingUsage,finishReason});
+   if(finishReason==='length'||finishReason==='max_tokens')counts.truncated++;
+   if(missingUsage.length)counts.usageMissing++;
+   for(const [field,tokens] of Object.entries(usage??{})){
+     counts.usageReported[field]++;counts.tokenTotals[field]+=tokens;
+   }
+ }
+ function release(id){
+   active.delete(id);queueMicrotask(pump);
+ }
+ function detach(x){
+   // Keep only accounting metadata, never the source path, payload or controller.
+   const {id,receipt,cost}=x,remaining=x.job.deadlineMs-Date.now();
+   const record={receipt,cost,reserve:true};
+   if(remaining>0){
+     active.set(id,{id,finished:true});
+     record.timer=setTimeout(()=>release(id),Math.min(2147483647,remaining));
+   }
+   late.set(id,record);
+   if(late.size>receiptLimit)late.delete(late.keys().next().value);
+ }
+ function lateReport(id,phase,actual){
+   const x=late.get(id);
+   const is429=phase==='rate_limited'&&actual?.httpStatus===429;
+   if(!x||(!is429&&!['finished','failed','cancelled'].includes(phase)))return {status:'stale',reason:history.get(id)?.status??'unknown'};
+   late.delete(id);clearTimeout(x.timer);release(id);
+   const delay=is429?cool(actual.retryAfterMs,actual.retryAfterSource):{};
+   totals[x.receipt.kind].usageMissing--;
+   account(x,{usage:is429?actual.usage:actual,started:actual?.started,finish_reason:actual?.finish_reason});
+   Object.assign(x.receipt,{lateStatus:phase,...delay});
+   const meta=history.get(id);
+   if(meta)Object.assign(meta,{usage:x.receipt.usage,lateStatus:phase,...delay});
+   return {status:'stale',accounted:true,...delay};
+ }
  function done(x,status,value={}){
    if(x.finished)return;
    x.finished=true;
    clearTimeout(x.timer);active.delete(x.id);x.job.signal?.removeEventListener('abort',x.abort);
    if(!x.sent&&x.cost)usage.splice(usage.indexOf(x.cost),1);
-   const actualUsage=usageOf(value.usage);
-   if(x.sent&&actualUsage?.total_tokens!==undefined)x.cost.tokens=actualUsage.total_tokens;
+   following.delete(x.id);
+   if(x.pending)value=x.pending;
+   const r=x.receipt,counts=totals[r.kind];
+   if(x.sent)account(x,value);
+   if(x.follow&&x.sent&&!x.networkDone)detach(x);
    if(!['success','no_change','finished'].includes(status))x.control.abort();
    x.ticket.status=status;
-   const meta={...state(x),usage:actualUsage,retryAt:value.retryAt??null,...(value.retryAfterSource?{retryAfterSource:value.retryAfterSource}:{})};
-   const r=x.receipt,counts=totals[r.kind];
-   if(x.reserve)markStarted(x,value.started);
-   const finishReason=finishReasons.has(value.finish_reason)?value.finish_reason:null;
-   const missingUsage=tokenFields.filter(field=>!Object.hasOwn(meta.usage??{},field));
-   Object.assign(r,{status,stage:'settled',usage:meta.usage,missingUsage,finishReason,endedAt:Date.now()});
-   counts.settled++;
-   counts.terminal[status]++;
-   if(finishReason==='length'||finishReason==='max_tokens')counts.truncated++;
-   if(r.sent){
-     if(missingUsage.length)counts.usageMissing++;
-     for(const [field,tokens] of Object.entries(meta.usage??{})){
-       counts.usageReported[field]++;
-       counts.tokenTotals[field]+=tokens;
-     }
-   }
+   const meta={...state(x),usage:r.usage,retryAt:value.retryAt??null,...(value.retryAfterSource?{retryAfterSource:value.retryAfterSource}:{})};
+   Object.assign(r,{status,stage:'settled',endedAt:Date.now()});
+   counts.settled++;counts.terminal[status]++;
    history.set(x.id,meta);
    if(history.size>256)history.delete(history.keys().next().value);
    const out={...structuredClone(meta),...(value.text!==undefined?{text:value.text}:{})};
@@ -149,7 +184,9 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(!j.idempotencyKey||!Number.isFinite(j.deadlineMs)||!Number.isFinite(j.priority)||
      ![j.estimatedInputTokens,j.expectedOutputTokens].every(v=>Number.isSafeInteger(v)&&v>=0))return blocked('invalid');
    if(j.deadlineMs<=Date.now())return blocked('timeout');
-   const key=JSON.stringify([j.scope,j.task,j.purpose,j.idempotencyKey,reserve]),prev=recent.get(key);
+   const follow=reserve&&j.followPath===true&&j.kind==='extract'&&j.purpose==='extract';
+   const key=JSON.stringify([follow?'extract-path':j.scope,j.task,j.purpose,j.idempotencyKey,reserve]),prev=recent.get(key);
+   if(follow&&prev?.sent&&(!prev.finished||prev.job.deadlineMs>Date.now()))return blocked('conflict');
    if(prev&&(!prev.finished||prev.job.deadlineMs>Date.now()))return prev.input===input&&!(reserve&&prev.finished)?prev.ticket:blocked('conflict');
    const id=crypto.randomUUID(),control=new AbortController(),tokens=j.estimatedInputTokens+j.expectedOutputTokens;
    if(tpm&&tokens>tpm)return blocked('rate_limited');
@@ -160,7 +197,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    receipts.set(id,receipt);
    if(receipts.size>receiptLimit)receipts.delete(receipts.keys().next().value);
    totals[kind].requested++;
-   const x={id,job,input,reserve,control,tokens,receipt};
+   const x={id,job,input,reserve,control,tokens,receipt,follow};
    x.abort=()=>done(x,'cancelled');
    const result=new Promise(resolve=>x.resolve=resolve);
    const settled=new Promise(resolve=>x.settle=resolve);
@@ -172,23 +209,50 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  }
  function report(id,phase,actual){
    const x=active.get(id);
-   if(!x?.reserve||x.finished)return {status:'stale',reason:history.get(id)?.status??'unknown'};
-   if(Date.now()>=x.job.deadlineMs)return done(x,'timeout');
-   if(!valid(x.job))return done(x,'stale');
-   if(x.sent&&phase==='rate_limited'&&actual?.httpStatus===429)return limited(x,actual.retryAfterMs,actual.usage,actual.retryAfterSource,actual);
-   if(phase==='sent'&&!x.sent&&valid(x.job)&&Date.now()<x.job.deadlineMs){
-     markSent(x,null);x.ticket.status='sent';x.cost.at=Date.now();return state(x);
+   if(!x?.reserve||x.finished)return lateReport(id,phase,actual);
+   if(Date.now()>=x.job.deadlineMs||(!x.paused&&!valid(x.job))){
+     const end=done(x,Date.now()>=x.job.deadlineMs?'timeout':'stale');
+     return x.follow&&x.sent?lateReport(id,phase,actual):end;
    }
-   if(phase==='cancelled'||x.sent&&['failed','finished'].includes(phase))return done(x,phase,{
-     usage:actual,finish_reason:actual?.finish_reason,started:actual?.started
-   });
+   if(x.sent&&phase==='rate_limited'&&actual?.httpStatus===429){
+     x.networkDone=true;
+     return limited(x,actual.retryAfterMs,actual.usage,actual.retryAfterSource,actual);
+   }
+   if(phase==='sent'&&!x.sent){
+     markSent(x,null);x.ticket.status='sent';x.cost.at=Date.now();
+     if(x.follow)following.set(id,x);
+     return state(x);
+   }
+   if(phase==='cancelled'||x.sent&&['failed','finished'].includes(phase)){
+     x.networkDone=true;
+     const data={usage:usageOf(actual),finish_reason:actual?.finish_reason,started:actual?.started};
+     if(x.paused&&phase==='finished'){
+       x.pending=data;x.ticket.status='pending';release(id);
+       return state(x);
+     }
+     return done(x,phase,data);
+   }
    return {status:'invalid'};
  }
- function invalidate(){
-   for(const x of [...active.values(),...queue])done(x,'stale');
-   recent.clear();
+ function invalidate(mode){
+   for(const x of new Set([...active.values(),...following.values(),...queue])){
+     if(x.finished)continue;
+     if(x.follow&&x.sent&&mode==='pause'){x.paused=true;continue}
+     if(x.follow&&mode==='unrelated')continue;
+     done(x,'stale');
+   }
+   for(const [k,x] of recent)if(!x.follow||x.finished&&!x.sent)recent.delete(k);
  }
- return {submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,configure,
+ function resume(scope){
+   for(const x of following.values()){
+     if(!x.paused)continue;
+     x.job.scope=structuredClone(scope);x.paused=false;
+     if(Date.now()>=x.job.deadlineMs)done(x,'timeout');
+     else if(!valid(x.job))done(x,'stale');
+     else if(x.pending)done(x,'finished');
+   }
+ }
+ return {submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,resume,configure,
    callReceipts,callStats:()=>structuredClone(totals),
    stats:()=>({rpm,tpm,concurrency,active:active.size,queued:queue.filter(x=>!x.finished).length,cooldown,retryAfterSource:cooldown>Date.now()?retryAfterSource:null})};
 }

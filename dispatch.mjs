@@ -11,6 +11,35 @@ const instructions={
 };
 export function createDispatch(ledger,get){
  let change=null;
+ // Preserve a verified head only until the next complete bind + sync.
+ let head,next;
+ function interrupt(){
+   head=next=null;
+   pool.invalidate();
+ }
+ function beginPath(s){
+   if(!head)return;
+   const prev=head.scope;
+   const same=['worldId','lineageId','instanceId','branchId','permissionRevision'].every(k=>s[k]===prev[k]);
+   const sameHead=s.commitId===prev.commitId;
+   const advances=sameHead
+     ? ['messageId','candidateId','parentCommitId'].every(k=>s[k]===prev[k])
+     : s.parentCommitId===prev.commitId&&s.messageId!==prev.messageId;
+   if(next||!same||!advances||head.chat!==target())return interrupt();
+   next={epoch:s.epoch,sameHead};
+ }
+ function confirmPath(s){
+   if(!ledger.selectedPath||!ledger.matches(s))return;
+   const path=ledger.selectedPath(s),chat=target();
+   if(!path||!chat)return interrupt();
+   if(head){
+     const continuous=next?.epoch===s.epoch&&head.chat===chat&&
+       path.length===head.path.length+Number(!next.sameHead)&&head.path.every((id,i)=>path[i]===id);
+     if(continuous)pool.resume(ledger.state().scope);
+     else interrupt();
+   }
+   head={scope:ledger.state().scope,path,chat};next=null;
+ }
  const changeLabels={permission:'资料权限已改变',branch:'分支已切换',candidate:'候选已切换',path:'提交路径已改变',identity:'聊天或身份已改变',resync:'上次同步未完成'};
  let grant,enabled=true,expiry,reason='not_granted',renderState;
  const reasons={not_granted:'未授权',binding_invalidated:'当前绑定已结束，许可已失效。生成前重新绑定也会结束此许可。',revoked:'已撤销',expired:'许可已到期',changed:'聊天、权限或提交路径已改变',snapshot_changed:'同一提交的资料发生变化',disabled:'外发已禁用',waiting:'等待卡侧重新同步',reset:'切换、停流或设置变更，已撤回许可'};
@@ -18,11 +47,13 @@ export function createDispatch(ledger,get){
  const labels={binding:'仅当前绑定（重绑即失效）',chat:'连续 30 分钟',chat2h:'连续 2 小时',session:'本页会话（刷新即失效）'};
  const target=()=>get?identity(get()):null;
  function onInvalidate(){
-   pool.invalidate();
+   if(next)interrupt();
+   else pool.invalidate('pause');
    if(grant&&!grant.chat)clearGrant('binding_invalidated');
    else renderState?.();
  }
  function onBind(s){
+   beginPath(s);
    if(!grant?.chat)return;
    const prev=grant.scope;
    const same=['worldId','lineageId','instanceId','branchId','permissionRevision'].every(k=>s[k]===prev[k]);
@@ -37,6 +68,7 @@ export function createDispatch(ledger,get){
    grant.scope={...s};grant.active=false;grant.sameHead=sameHead;
  }
  function onSync(s){
+   confirmPath(s);
    if(!grant?.chat||!ledger.matches(s)||s.epoch!==grant.scope.epoch){renderState?.();return}
    const key=ledger.viewKey();
    if(grant.sameHead&&key!==grant.viewKey)return clearGrant('snapshot_changed');
@@ -61,7 +93,7 @@ export function createDispatch(ledger,get){
    return {status:'revoked'};
  }
  const valid=j=>enabled&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target()&&scenePermit.until>Date.now():
-   ledger.matches(j.scope)&&(!j.grantId||usable()&&j.grantId===grant?.id&&j.purpose===grant.purpose));
+   ledger.matches(j.scope)&&(!j.followPath||head?.chat===target())&&(!j.grantId||usable()&&j.grantId===grant?.id&&j.purpose===grant.purpose));
  async function adviseScene(text,signal,requestId){
    const permit=scenePermit;
    if(!permit||permit.used||permit.target!==target()||permit.until<=Date.now())return {status:'permit_required'};
@@ -96,7 +128,7 @@ export function createDispatch(ledger,get){
  }});
  function clearGrant(why){
    clearTimeout(expiry);if(grant||why==='revoked')reason=why;
-   grant=null;pool.invalidate();renderState?.();return {status:'revoked'};
+   grant=null;pool.invalidate(why==='reset'||why==='disabled'?undefined:'unrelated');renderState?.();return {status:'revoked'};
  }
  const revokeGrant=()=>clearGrant('revoked');
  const grantReason=()=>!enabled?'disabled':!grant?reason:grant.until<=Date.now()?'expired':usable()?null:'waiting';
@@ -115,7 +147,7 @@ export function createDispatch(ledger,get){
    return pool.submit(j,text);
  }
  const grantMessage=()=>usable()?'已授权 · '+({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose])+' · '+grant.model+' · '+labels[grant.duration]+(grant.context?' · 允许公开摘要':'')+(Number.isFinite(grant.until)?' · 到期 '+new Date(grant.until).toLocaleTimeString():''):grantReason()==='changed'&&change?changeLabels[change]+'，请同步后重新授权':reasons[grantReason()];
- const capabilities=()=>({scheduler:true,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()&&scenePermit.until>Date.now()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:usable()&&Number.isFinite(grant.until)?grant.until:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
+ const capabilities=()=>({scheduler:true,extractContinuity:1,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()&&scenePermit.until>Date.now()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:usable()&&Number.isFinite(grant.until)?grant.until:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
  const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null},name:'调用调度',render({content,$,click,feedback,refreshSignals}){
    const stats=pool.stats();
    content.innerHTML=`<section class="dispatch">
@@ -309,6 +341,14 @@ export function createDispatch(ledger,get){
      $('remote-key').value='';$('remote-on').checked=false;$('remote-context').checked=false;refresh();
    });
  }};
- return {plugin,capabilities,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){revokeScene();clearGrant('disabled')}},
-   api:{submit,reserve(j){const s=checkJob(j);return s?blocked(s):pool.reserve({...j,grantId:null})},report:pool.report,ticketState:pool.ticketState,callReceipts:pool.callReceipts,revokeGrant}};
+ return {plugin,capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){revokeScene();clearGrant('disabled')}},
+   api:{submit,reserve(j){
+     const status=checkJob(j);
+     if(status)return blocked(status);
+     if(j.followPath===true){
+       if(j.kind!=='extract'||j.purpose!=='extract'||typeof j.idempotencyKey!=='string'||!j.idempotencyKey.trim())return blocked('invalid');
+       if(!head||next||head.chat!==target()||!ledger.matches(head.scope))return blocked('stale');
+     }
+     return pool.reserve({...j,grantId:null});
+   },report:pool.report,ticketState:pool.ticketState,callReceipts:pool.callReceipts,revokeGrant}};
 }

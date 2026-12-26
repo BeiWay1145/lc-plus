@@ -41,7 +41,7 @@ const acting=createSceneActing({advise:dispatch.adviseScene,
  const m=runtime.api.effectiveSettings(),c=get();
  return (m.remote||dispatch.canonActive())&&m.guidance&&m.scene&&!prompts.blocked()&&identity(c)?{chatId:c.chatId,stamp:generation}:null;
 }});
-const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receipt,revokeSceneGrant:dispatch.revokeScene,showGrant:()=>removeBook?.showGrant?.()??{status:'unavailable'},verifySave:(s,opt)=>verifySave(ledger,s,opt),nextEpoch:ledger.nextEpoch,state:ledger.state,invalidate:ledger.invalidate,...dispatch.api,...runtime.api,...prompts.api,
+const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receipt,revokeSceneGrant:dispatch.revokeScene,showGrant:()=>removeBook?.showGrant?.()??{status:'unavailable'},verifySave:(s,opt)=>verifySave(ledger,s,opt),nextEpoch:ledger.nextEpoch,state:ledger.state,invalidate(...args){const r=ledger.invalidate(...args);if(r.status==='unbound')dispatch.interrupt();return r},...dispatch.api,...runtime.api,...prompts.api,
  async prepare(s,q){
    const run=++guideSeq,target=identity(get()),started=performance.now();
    const r=await runtime.api.prepare(s,q);
@@ -51,7 +51,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
  bind(s){
    const current=ledger.matches(s),r=runtime.api.bind(s);
    if(r.status==='bound'&&!current){cardTarget=identity(get());dispatch.onBind(s)}
-   if(r.status==='invalid')dispatch.api.revokeGrant();
+   if(r.status==='invalid'){dispatch.interrupt();dispatch.api.revokeGrant()}
    return r;
  },
  sync(s,p){
@@ -59,7 +59,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
    if(r.status==='applied')dispatch.onSync(s);
    return r;
  },
- capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.22.0',rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
+ capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.23.0',rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
 const world='harbor-demo', room='library';
 // Two reviewed, public fixtures. No untrusted UI draft can become active.
 const revisions=new Map([['v1','窗边是蓝色长桌 LCP_DESK_73。'],['v2','窗边是绿色矮桌 LCP_TABLE_26。']]);
@@ -117,6 +117,7 @@ for(const name of ['CHAT_CHANGED','CHAT_RENAMED','CHAT_CREATED','MESSAGE_SWIPED'
  const fn=(type,options,dryRun)=>{
    if(name==='GENERATION_STARTED'&&dryRun===true)return;
    if(name==='GENERATION_STARTED'){
+     if(type==='swipe'||type==='regenerate')dispatch.interrupt();
      const overlap=prompts.start(type);
      quietOnly=type==='quiet'&&!overlap;
      if(overlap)guidance.clear();
