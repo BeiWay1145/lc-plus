@@ -1,0 +1,13 @@
+{
+  "display_name": "LC Plus · Dev 18773",
+  "loading_order": 60,
+  "requires": [],
+  "optional": [],
+  "js": "entry.js",
+  "version": "0.21.0",
+  "hooks": {
+    "enable": "enable",
+    "disable": "disable",
+    "delete": "disable"
+  }
+}

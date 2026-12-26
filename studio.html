@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>场景档案 · LC Plus</title>
+<style>:root{--desk:#ede8dc;--paper:#faf8f2;--alt:#f4f0e6;--ink:#1b1916;--mute:#706859;--seal:#9a342c;--green:#275e4c;--serif:"Source Han Serif SC","Songti SC",SimSun,serif}
+[data-theme=lamp]{--desk:#171513;--paper:#201d1a;--alt:#2c2722;--ink:#ece6db;--mute:#bcb1a0;--seal:#ed897b;--green:#85cbb2;color-scheme:dark}
+[data-theme=white]{--desk:#eef1f4;--paper:#fff;--alt:#f5f7fa;--ink:#192334;--mute:#596779;--seal:#335e99;--serif:"Microsoft YaHei",sans-serif}
+[data-theme=black]{--desk:#101216;--paper:#1b1e24;--alt:#242830;--ink:#eceff5;--mute:#a8b2c2;--seal:#93bef5;--green:#82d1b4;--serif:"Microsoft YaHei",sans-serif;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--desk);color:var(--ink);font:14px/1.6 "Microsoft YaHei",sans-serif;--line:color-mix(in srgb,var(--ink) 15%,transparent);--tint:color-mix(in srgb,var(--seal) 9%,var(--paper));overflow-wrap:anywhere}
+header,.row,.brand,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding:13px 2vw;background:var(--paper);border-bottom:1px solid var(--line)}
+.brand{font:bold 22px Georgia;color:var(--seal);padding-right:17px;margin-right:6px;border-right:1px solid var(--line)}
+.row{justify-content:space-between}
+#saved{margin-left:auto;color:var(--green);font-size:12px}
+main{display:grid;grid-template-columns:minmax(226px,21fr) minmax(420px,50fr) minmax(295px,29fr);max-width:1660px;margin:20px auto;padding:0 1.5vw;align-items:start;gap:16px}
+nav,article,aside,dialog{background:var(--paper);border:1px solid var(--line);border-radius:9px;box-shadow:0 4px 18px #20160809;padding:22px;min-width:0}
+nav,aside{position:sticky;top:12px;max-height:calc(100vh - 32px);overflow:auto}
+article{padding:26px clamp(22px,2.5vw,48px);min-height:70vh}
+h1,h2,h3{font-family:var(--serif);line-height:1.4;margin:0}
+h1{font-size:30px;margin:12px 0 5px}h2{font-size:21px}h3{font-size:17px}
+#bookName{margin:12px 0 15px}
+.muted,small,.small,code,label{font-size:12px;color:var(--mute)}
+code{font-family:Consolas,monospace}
+p{margin:8px 0 15px}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+button,select,input,textarea{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:5px;padding:7px 11px;font:13px/1.5 "Microsoft YaHei",sans-serif}
+button,select{cursor:pointer}button:hover:not(:disabled){background:var(--tint);color:var(--seal);border-color:var(--seal)}
+button:disabled{opacity:.4;cursor:default}
+input:not([type=checkbox]),textarea,label select{width:100%;margin-top:5px}
+textarea{resize:vertical;min-height:84px}
+input:read-only:not([type=checkbox]){color:var(--mute);background:var(--alt)}
+:focus-visible{outline:2px solid var(--seal);outline-offset:2px}
+.primary{background:var(--seal);color:var(--paper);border-color:var(--seal)}
+.link{border:0;padding:4px 0;color:var(--seal);background:transparent}
+.small button, .small select{font-size:12px;padding:5px 8px}
+#search{margin:14px 0}
+#list button{display:flex;text-align:left;align-items:center;width:100%;gap:10px;padding:12px 10px;border:0;border-left:3px solid transparent}
+#list strong{flex:1}#list .active,.seg .active{background:var(--tint);color:var(--seal);border-color:var(--seal)}
+.kicker{font:12px Georgia,serif;color:var(--seal);letter-spacing:2px}
+.badge,.tag{display:inline-block;padding:2px 7px;border-radius:4px;background:var(--alt);font-size:12px;color:var(--mute)}
+.good,.tag.active{color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--paper))}
+.fact{padding:19px 0;border-bottom:1px solid var(--line)}
+.fact p,.output{font:17px/1.85 var(--serif);margin:9px 0;}
+.fact .row,.small{gap:6px}.fact code{margin-right:auto}
+.source{font-size:12px;color:var(--mute)}
+label{display:block;margin:13px 0 6px}
+.seg{display:flex;gap:4px}.seg button{flex:1;padding:7px 2px}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.tag{padding:4px 10px}
+.output{background:var(--alt);border-left:3px solid var(--seal);padding:16px;white-space:pre-line}
+.output strong{color:var(--seal);display:block;margin-bottom:5px;font-size:16px}
+.trace{display:flex;align-items:baseline;gap:10px;border-bottom:1px dashed var(--line);padding:10px 0;font-size:12px}
+.trace span:first-child{flex:1}
+.trace b{color:var(--green)}
+dialog{color:var(--ink);width:min(480px,94vw);padding:28px}
+dialog::backdrop{background:#15120d66}
+#error{color:var(--seal)}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:10px 20px;border-radius:6px;z-index:4}
+@media(max-width:1040px){main{grid-template-columns:230px minmax(0,1fr)}aside{grid-column:2;position:static;max-height:none}nav{grid-row:1/3}article{min-height:0}}
+@media(max-width:720px){main{display:block;padding:0 10px;margin:10px 0}nav,aside,article{position:static;padding:16px;margin:10px 0;max-height:none}#list{max-height:165px;overflow:auto}.tools{width:100%;gap:4px}.tools>*{padding:6px 8px}header{padding:12px}.version{display:none}#saved{font-size:11px}h1{font-size:25px}}
+</style>
+<body>
+<header><div class="brand"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 19V5q0-2 3-2h13v7M3 19q0-2 3-2h7M3 19q0 2 3 2h8M7 7h8M7 11h5M18 12v9M13.5 16.5h9"/></svg>LC Plus</div>
+<strong>场景档案</strong><span class="muted version">v0.3 · 离线</span>
+<span id="saved" role="status"></span>
+<div class="row tools"><select id="theme" aria-label="主题"><option value="paper">素笺</option><option value="lamp">墨灯</option><option value="white">素白</option><option value="black">玄黑</option></select>
+<button id="undo">撤销</button><button id="import">导入</button><input id="file" type="file" accept="application/json,.json" hidden>
+<button id="export" class="primary">导出档案</button></div></header>
+<main>
+<nav>
+<div class="row"><b>当前档案集</b><button id="book" class="link">设置</button></div>
+<h2 id="bookName"></h2><div class="row small"><button id="newBook">新建档案集</button><button id="demo">载入示例</button></div>
+<hr><div class="row"><b id="count"></b><button id="create" class="link">＋ 新建场景</button></div>
+<input type="search" id="search" placeholder="搜索场景、ID 或事实" aria-label="搜索场景">
+<div id="list"></div>
+</nav>
+<article id="workspace"></article>
+<aside>
+<div class="row"><h2>取材预览</h2><button class="link" id="reset">重置条件</button></div>
+<p class="muted">仅模拟本轮取材，不写入档案。</p>
+<div id="controls"></div>
+<div id="result" aria-live="polite"></div>
+</aside>
+</main>
+<dialog id="editor"><form id="form"><h2 id="heading"></h2><div id="fields"></div>
+<p id="error" role="alert"></p><div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="accept">保存</button></div></form></dialog>
+<div id="toast" role="status" hidden></div>
+<script>// Independent browser extension prototype. No automatic inputs or prompt writes.
+(() => {
+  'use strict';
+  const key = 'LCPlusScenePreview';
+  if (Object.hasOwn(globalThis, key)) return;
+  const usable = s => typeof s === 'string' && s.trim().length > 0;
+  function preview(pack, turn) {
+    const skip = reason => ({text:'', sources:[], reason});
+    if (!pack || !turn || !['world','branch','candidate'].every(k =>
+      usable(turn[k]) && turn[k] === pack[k])) return skip('未绑定或分支、候选不符');
+    if (!usable(turn.place) || !Array.isArray(pack.places)) return skip('缺少已确认位置');
+    const matches = pack.places.filter(p => p?.id === turn.place && p.state === 'open');
+    if (matches.length !== 1) return skip('地点未开放、未登记或不唯一');
+    const p = matches[0];
+    if (!usable(p.name) || !Array.isArray(p.facts)) return skip('缺少场景资料');
+    const entering = turn.previous !== turn.place;
+    const relevant = Array.isArray(turn.tags) ? turn.tags : [];
+    const rows = p.facts.filter(f => f?.visibility === 'public' && f.status === 'confirmed'
+      && usable(f.source) && usable(f.text) && f.text.length <= 100
+      && !/[\r\n<>]/.test(f.text) && (f.changed === true || relevant.includes(f.tag)
+      || (entering && f.tag === 'space')));
+    rows.sort((a,b) => Number(!!b.changed)-Number(!!a.changed));
+    const chosen = [], seen = new Set();
+    for (const row of rows) {
+      if (seen.has(row.text)) continue;
+      if (chosen.reduce((n,f)=>n+f.text.length,0)+row.text.length>145) continue;
+      chosen.push(row);seen.add(row.text);
+      if (chosen.length===2) break;
+    }
+    if (!chosen.length) return skip('无相关变化，省略环境');
+    return {text:'【场景参考 · '+p.name+'】'+chosen.map(x=>x.text).join(' '),
+      sources:chosen.map(x=>x.source),reason:'只读预览，未注入'};
+  }
+  Object.defineProperty(globalThis,key,{value:Object.freeze({preview}),configurable:true});
+})();
+
+
+
+// No automatic registration. One session per active chat surface.
+const keys = ['worldId', 'saveId', 'branchId', 'revisionId', 'candidateId', 'viewerId'];
+const id = s => typeof s === 'string' && s.length > 0 && s.trim() === s;
+const plain = s => id(s) && !/[\x00-\x1f\x7f<>\u2028\u2029]|\{\{|\}\}/u.test(s);
+const valid = s => keys.every(k => id(s?.[k]));
+const same = (a,b) => valid(a) && keys.every(k => a[k] === b?.[k]);
+const skip = reason => ({ text:'', sources:[], reason });
+
+// Compile one release of the card's routing table. Duplicate claims fail closed.
+function compileOwners(rows) {
+    const slots = new Map();
+    if (!Array.isArray(rows)) return () => false;
+    for (const row of rows) {
+        if (!Array.isArray(row) || row.length < 3 || !row.slice(0,3).every(id))
+            return () => false;
+        const key = JSON.stringify(row.slice(0,3));
+        slots.set(key, !slots.has(key) && row.length === 4 && row[3] === 'LCP');
+    }
+    return (world,place,fact) => [world,place,fact].every(id) &&
+        slots.get(JSON.stringify([world,place,fact])) === true;
+}
+
+function selectScene(view, scope, owns) {
+    if (view == null) return skip('NO_VIEW');
+    if (view.schemaVersion !== '0.2') return skip('VERSION');
+    if (!same(scope, view.scope)) return skip('SCOPE');
+    const {pack,turn} = view;
+    if (![pack,turn].every(v => v?.world === scope.worldId &&
+        v.branch === scope.branchId && v.candidate === scope.candidateId)) return skip('BINDING');
+    const place = pack.places?.[0];
+    if (!Array.isArray(pack.places) || pack.places.length !== 1 ||
+        !id(turn.place) || place?.id !== turn.place || place.state !== 'open' ||
+        !plain(place.name) || !Array.isArray(place.facts)) return skip('PLACE');
+
+    // The provider has already settled overrides. A duplicate is ambiguous,
+    // even if only one row is tagged "changed" or passes the visibility filter.
+    const slots = new Map();
+    for (const f of place.facts) {
+        if (id(f?.id)) slots.set(f.id, slots.has(f.id) ? null : f);
+    }
+    const facts = [];
+    let reason = 'IRRELEVANT';
+    let conflict = false;
+    for (const [factId,f] of slots) {
+        if (!f) { conflict = true; continue; }
+        if (f.visibility !== 'public' || f.status !== 'confirmed' ||
+            !id(f.source) || !plain(f.text) || f.text.length > 100 || !id(f.tag) ||
+            (f.changed !== undefined && typeof f.changed !== 'boolean')) {
+            reason = 'FILTERED';
+            continue;
+        }
+        if (owns?.(scope.worldId, place.id, factId) !== true) {
+            reason = 'OWNER';
+            continue;
+        }
+        facts.push(f);
+    }
+    // The legacy selector ranks changes first. Within a tier, answer an
+    // explicit topic before spending both slots on generic entrance scenery.
+    const topics = new Set(Array.isArray(turn.tags) ? turn.tags : []);
+    facts.sort((a,b)=>Number(topics.has(b.tag))-Number(topics.has(a.tag)));
+    const out = globalThis.LCPlusScenePreview.preview(
+        {...pack, places:[{...place, facts}]},
+        {...turn, previous:id(turn.previous) ? turn.previous : turn.place}
+    );
+    if (!out.text) return skip(conflict ? 'CONFLICT' : reason);
+    return {...out, reason:conflict ? 'OK_WITH_CONFLICT' : 'OK'};
+}
+
+
+(() => {
+'use strict';
+const $=id=>document.getElementById(id);
+const esc=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const fmt='lcplus.atlas', ver='0.3', store='LCPlus.offline.studio.03';
+const labels={space:'空间布局',lighting:'光照',sound:'声音',object:'物件',air:'气味',weather:'天气'};
+const states={open:'开放',closed:'关闭',planned:'规划中'};
+const ownerNames={LCP:'LCP',external:'其他系统',unknown:'未分配'};
+const title=(map,key)=>Object.hasOwn(map,key)?map[key]:key;
+const uid=prefix=>prefix+'-'+crypto.randomUUID().slice(0,12);
+const sample=()=>{
+    const scene=(id,name,rows)=>({id,name,state:'open',adjacent:[],facts:rows.map(([key,tag,text],i)=>({
+        id:key,tag,text,source:'atlas:'+id+':'+(i+1),owner:'LCP',visibility:'public',status:'confirmed'
+    }))});
+    return {format:fmt,version:ver,worldId:'mist-harbor',name:'雾港纪事 · 示例',places:[
+        scene('reading-room','旧港阅览室',[
+            ['windows','space','临港的三扇高窗下，摆着一排橡木长桌。'],
+            ['maps','space','借阅台旁的旋转木架上插着卷起的航海图。'],
+            ['light','lighting','黄铜台灯把暖黄的光拢在桌面上。'],
+            ['bell','sound','潮水漫过石阶时，窗外会传来浮标的铃声。']]),
+        scene('quay','石阶码头',[['steps','space','石阶一直延伸到水面，靠岸的一侧钉着铁环。'],['salt','air','空气里有海盐和焦油的气味。']]),
+        scene('shop','钟表铺',[['wall','space','一整面墙上挂着大小不一的摆钟。'],['tick','sound','不同步的滴答声从四面传来。']]),
+        scene('garden','玻璃温室',[['vine','space','藤蔓沿着玻璃顶棚下的铁梁攀爬。']])
+    ]};
+};
+function validate(book){
+    const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+    const fields=(obj,allowed)=>check(obj && typeof obj==='object' && !Array.isArray(obj) &&
+        Object.keys(obj).every(k=>allowed.split(' ').includes(k)),'含有未知字段，请先转换为公开静态档案。');
+    const clean=(s,n)=>plain(s)&&s.length<=n;
+    const key=s=>clean(s,100)&&!/\s/u.test(s);
+    fields(book,'format version worldId name places');
+    check(book.format===fmt && book.version===ver,'不支持的档案格式或版本。请选择 v0.3 档案集。');
+    check(key(book.worldId)&&clean(book.name,80),'请检查档案集名称和世界 ID。');
+    check(Array.isArray(book.places),'缺少场景列表。');
+    const ids=new Set();
+    for(const p of book.places){
+        fields(p,'id name state facts adjacent');
+        check(key(p.id)&&!ids.has(p.id),'场景 ID 为空、重复或格式错误。'); ids.add(p.id);
+        check(clean(p.name,60)&&id(p.state)&&Object.hasOwn(states,p.state)&&Array.isArray(p.facts),'场景名称、状态或事实列表无效。');
+        const slots=new Set();
+        for(const f of p.facts){
+            fields(f,'id tag text owner source status visibility');
+            check(key(f.id)&&!slots.has(f.id),p.name+' 的事实槽 ID 重复或无效。');slots.add(f.id);
+            check(f.status==='confirmed'&&f.visibility==='public',p.name+' 含非公开或未确认内容，不导入。');
+            check(clean(f.text,100)&&clean(f.source,160)&&key(f.tag)&&id(f.owner)&&Object.hasOwn(ownerNames,f.owner),
+                p.name+' 的事实内容、标签、来源或归属有误。请使用单行纯文本，不含尖括号、宏或控制字符。');
+        }
+    }
+    for(const p of book.places) check(Array.isArray(p.adjacent)&&new Set(p.adjacent).size===p.adjacent.length&&
+        p.adjacent.every(k=>ids.has(k)&&k!==p.id),p.name+' 有重复、自指或不存在的相邻地点。');
+    check(new Blob([JSON.stringify(book,null,2)]).size<=5242880,'档案超过 5 MiB，请拆分。');
+    return book;
+}
+let book=sample(), prior=null, current, mode='enter', tags=new Set(), changes=new Set(), timer, canSave=true, lastDraft;
+const active=()=>book.places.find(x=>x.id===current);
+const notify=msg=>{clearTimeout(timer);$('toast').textContent=msg;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,3500)};
+function theme(value){$('theme').value=value;document.documentElement.dataset.theme=value}
+try{
+    theme(localStorage.getItem(store+'.theme')||'paper');
+    const draft=lastDraft=localStorage.getItem(store);
+    if(draft)book=validate(JSON.parse(draft));
+    $('saved').textContent=draft?'已恢复本地草稿':'示例 · 未保存';
+}catch{canSave=false;$('saved').textContent='草稿不可用，请导出备份'}
+$('theme').onchange=e=>{theme(e.target.value);try{localStorage.setItem(store+'.theme',e.target.value)}catch{}};
+function reset(){tags.clear();changes.clear();mode='enter'}
+function persist(){
+    try{
+        if(!canSave)throw Error();
+        if(localStorage.getItem(store)!==lastDraft){
+            canSave=false;
+            notify('本地草稿已在其他窗口修改。此页暂停保存，请先导出再刷新。');
+            throw Error();
+        }
+        const next=JSON.stringify(book);
+        localStorage.setItem(store,next);
+        lastDraft=next;
+        $('saved').textContent='已存本地草稿';
+    }catch{$('saved').textContent='仅本页 · 请导出备份'}
+}
+function save(next,selected=current,clear=false){
+    validate(next);
+    prior={book,current};
+    book=next;current=selected;
+    if(clear)reset();
+    else if(active()){
+        const facts=active().facts;
+        tags=new Set([...tags].filter(t=>facts.some(f=>f.tag===t)));
+        changes=new Set([...changes].filter(k=>facts.some(f=>f.id===k)));
+    }
+    $('search').value='';
+    persist();render();
+}
+function choose(k){
+    current=k;reset();render();
+    if(matchMedia('(max-width:720px)').matches)$('workspace').scrollIntoView();
+}
+const button=(act,text,cls='',n='')=>`<button type="button" class="${cls}" data-act="${act}" data-n="${n}">${esc(text)}</button>`;
+const field=(label,name,value='',max=100,lock=false)=>`<label>${label}<input name="${name}" required maxlength="${max}" value="${esc(value)}" ${lock?'readonly':''}></label>`;
+const select=(label,name,items,value)=>`<label>${label}<select name="${name}">${Object.entries(items).map(([k,v])=>`<option value="${k}" ${k===value?'selected':''}>${v}</option>`).join('')}</select></label>`;
+function edit(heading,html,submit,accept='保存'){
+    $('heading').textContent=heading;$('fields').innerHTML=html;$('accept').textContent=accept;$('error').textContent='';
+    $('form').onsubmit=e=>{
+        e.preventDefault();
+        try{
+            const data=new FormData($('form'));
+            submit(Object.fromEntries([...data].map(([k,v])=>[k,v.trim()])),data);
+            $('editor').close();
+        }catch(err){$('error').textContent=err.message}
+    };
+    $('editor').showModal();
+}
+$('cancel').onclick=()=>$('editor').close();
+const confirmEdit=(heading,msg,fn,accept='确认删除')=>edit(heading,'<p>'+esc(msg)+'</p>',fn,accept);
+function editBook(fresh){
+    edit(fresh?'新建档案集':'档案集设置',
+        field('档案集名称','name',fresh?'':book.name,80)+field('世界 ID · 创建后固定','worldId',fresh?uid('world'):book.worldId,100,!fresh)+
+        (fresh?'<p class="muted">将替换当前草稿。请先导出需要保留的档案。</p>':''),
+        d=>save({format:fmt,version:ver,...d,places:fresh?[]:book.places},fresh?undefined:current,fresh));
+}
+function editPlace(fresh){
+    const p=fresh?{id:uid('place'),name:'',state:'open',adjacent:[],facts:[]}:active();
+    const others=book.places.filter(x=>x!==p);
+    edit(fresh?'新建场景':'编辑场景',
+        field('场景名称','name',p.name,60)+field('场景 ID · 创建后固定','id',p.id,100,!fresh)+select('开放状态','state',states,p.state)+
+        (others.length?'<label>相邻地点 · 单向记录，不授予视野</label><div class="tags">'+others.map(x=>`<label><input type="checkbox" name="neighbor" value="${esc(x.id)}" ${p.adjacent.includes(x.id)?'checked':''}>${esc(x.name)}</label>`).join('')+'</div>':''),
+        (d,data)=>{
+            const next=structuredClone(book);
+            const item={...p,name:d.name,id:d.id,state:d.state,adjacent:data.getAll('neighbor')};
+            if(fresh)next.places.push(item);else next.places[book.places.indexOf(p)]=item;
+            save(next,item.id,true);
+        });
+}
+function editFact(n){
+    const p=active(),old=p.facts[n],f=old||{id:uid('fact'),tag:'space',text:'',source:'',owner:'LCP'};
+    edit(old?'编辑事实槽':'新增事实槽',
+        field('事实槽 ID · 创建后固定','id',f.id,100,!!old)+
+        `<label>公开且已确认的事实 · 单行，最多 100 字<textarea name="text" required maxlength="100">${esc(f.text)}</textarea></label>
+        <label>取材标签 · space 用于进入场景，可自定义<input name="tag" list="options" value="${esc(f.tag)}" required maxlength="100"></label>
+        <datalist id="options">${Object.entries(labels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</datalist>`+
+        field('来源 · 例如 档案编号 / 章节','source',f.source,160)+select('注入归属 · 仅 LCP 可取材','owner',ownerNames,f.owner),
+        d=>{
+            const next=structuredClone(book),facts=next.places.find(x=>x.id===current).facts;
+            facts[old?n:facts.length]={...d,status:'confirmed',visibility:'public'};
+            save(next);
+        });
+}
+function removePlace(){
+    const p=active();
+    confirmEdit('删除场景','删除「'+p.name+'」、其全部事实槽及指向此处的相邻记录？',()=>{
+        const next=structuredClone(book);
+        next.places=next.places.filter(x=>x.id!==current);
+        for(const x of next.places)x.adjacent=x.adjacent.filter(k=>k!==current);
+        save(next,next.places[0]?.id??null,true);
+    });
+}
+function modify(n,action){
+    const next=structuredClone(book),facts=next.places.find(x=>x.id===current).facts;
+    if(action==='remove'){
+        confirmEdit('删除事实槽',facts[n].text,()=>{const [f]=facts.splice(n,1);changes.delete(f.id);save(next)});
+    } else {
+        const dest=n+(action==='up'?-1:1);
+        [facts[n],facts[dest]]=[facts[dest],facts[n]];save(next);
+    }
+}
+function renderList(){
+    const q=$('search').value.trim().toLowerCase();
+    $('list').innerHTML=book.places.map((p,n)=>{
+        if(![p.name,p.id,...p.facts.flatMap(f=>[f.text,f.tag,f.id])].some(s=>s.toLowerCase().includes(q)))return '';
+        return `<button data-act="go" data-n="${n}" class="${p.id===current?'active':''}"><code>${String(n+1).padStart(2,'0')}</code><strong>${esc(p.name)}</strong><small>${p.state==='open'?p.facts.length+' 条':states[p.state]}</small></button>`;
+    }).join('')||'<p class="muted">'+(q?'未找到匹配场景':'尚未创建场景')+'</p>';
+}
+function render(){
+    $('undo').disabled=!prior;$('bookName').textContent=book.name;
+    $('count').textContent='场景目录 · '+book.places.length;
+    renderList();
+    const p=active();
+    if(!p){
+        $('workspace').innerHTML='<h2>从第一个场景开始</h2><p>创建一个地点，再为它添加有来源的公开事实。</p>'+button('new','＋ 新建场景','primary');
+        $('controls').innerHTML='';$('result').textContent='请选择场景';return;
+    }
+    const adjacent=p.adjacent.map(k=>book.places.find(x=>x.id===k).name);
+    $('workspace').innerHTML=`<div class="row small"><span class="kicker">SCENE　/　${String(book.places.indexOf(p)+1).padStart(2,'0')}</span>
+    <div>${button('edit','编辑场景')} ${button('delete','删除')}</div></div>
+    <h1>${esc(p.name)}</h1><span class="badge ${p.state==='open'?'good':''}">${states[p.state]}</span>　<code>${esc(p.id)}</code>
+    ${adjacent.length?'<p class="muted">相邻　'+esc(adjacent.join(' · '))+'</p>':''}
+    <hr><div class="row"><h3>事实槽 · ${p.facts.length}</h3>${button('add','＋ 新增事实槽','primary')}</div>
+    ${p.facts.map((f,n)=>`<section class="fact">
+    <div class="row small"><span class="badge">${esc(title(labels,f.tag))}</span><code>${esc(f.id)}</code>
+    ${n?button('up','上移','link',n):''}${n<p.facts.length-1?button('down','下移','link',n):''}
+    ${button('fact','编辑','',n)}${button('remove','删除','',n)}</div>
+    <p>${esc(f.text)}</p><div class="row source"><span>来源　${esc(f.source)}</span><span>归属　${ownerNames[f.owner]}</span></div></section>`).join('')||'<p>暂无事实。添加布局、物件或声音等公开细节。</p>'}
+    <p class="muted">同优先级按排列顺序选取。仅录入可公开、已确认的静态资料。</p>`;
+    renderPreview();
+}
+function renderPreview(){
+    const p=active();if(!p)return;
+    const choices=[...new Set(p.facts.map(f=>f.tag))];
+    $('controls').innerHTML=`<label>位置变化</label><div class="seg">${['进入','停留','前址未知'].map((v,i)=>button('mode',v,mode===['enter','stay','unknown'][i]?'active':'',i)).join('')}</div>
+    <label>相关标签 · 可多选</label><div class="tags">${choices.map((k,i)=>button('tag',title(labels,k),'tag '+(tags.has(k)?'active':''),i)).join('')||'—'}</div>
+    <label>模拟本轮有变化的事实槽</label><div class="tags">${p.facts.map((f,i)=>button('change',f.id,'tag '+(changes.has(f.id)?'active':''),i)).join('')||'—'}</div>`;
+    const binding={world:book.worldId,branch:'preview',candidate:'fixture'};
+    const scope={worldId:book.worldId,branchId:binding.branch,candidateId:binding.candidate,viewerId:'reader',saveId:'offline',revisionId:'preview'};
+    const facts=p.facts.map(f=>({...f,changed:changes.has(f.id)}));
+    const view={schemaVersion:'0.2',scope,pack:{...binding,places:[{...p,facts}]},
+        turn:{...binding,place:p.id,previous:mode==='enter'?p.id+'-prior':mode==='stay'?p.id:null,tags:[...tags]}};
+    const owns=compileOwners(facts.map(f=>[book.worldId,p.id,f.id,f.owner]));
+    const out=selectScene(view,scope,owns);
+    // Identify chosen slots even where different facts share a citation.
+    const marked=selectScene({...view,pack:{...binding,places:[{...p,facts:facts.map(f=>({...f,source:f.id}))}]}},scope,owns);
+    const chosen=marked.sources.map(k=>facts.find(f=>f.id===k));
+    const reason=f=>p.state!=='open'?'未开放':f.owner!=='LCP'?'归属不符':chosen.includes(f)?(f.changed?'变化优先':tags.has(f.tag)?'标签相关':'进入场景'):
+        !f.changed&&!tags.has(f.tag)&&!(mode==='enter'&&f.tag==='space')?'无关':chosen.some(x=>x.text===f.text)?'文本重复':'超出预算';
+    $('result').innerHTML=`<hr><div class="row"><h3>模拟追加</h3><small>${chosen.length} / 2 条 · ${chosen.reduce((n,f)=>n+f.text.length,0)} / 145 字</small></div>
+    <div class="output">${out.text?esc(out.text):p.state!=='open'?'该场景未开放，不追加。':'没有符合条件的事实，本轮不追加。'}</div>
+    <label>入选依据与来源</label>${chosen.map(f=>`<div class="trace"><span><b>${esc(f.id)}</b><br><code>${esc(f.source)}</code></span><b>${reason(f)}</b></div>`).join('')||'—'}
+    ${facts.filter(f=>!chosen.includes(f)).map(f=>`<div class="trace muted"><span>${esc(f.id)}</span>${reason(f)}</div>`).join('')}
+    <p class="muted">上限只计事实正文。此处未连接酒馆或模型。</p>`;
+}
+const toggle=(set,k)=>set.has(k)?set.delete(k):set.add(k);
+document.querySelector('main').onclick=e=>{
+    const el=e.target.closest('button[data-act]');if(!el)return;
+    const {act}=el.dataset,n=Number(el.dataset.n),p=active();
+    switch(act){
+        case 'go':return choose(book.places[n].id);
+        case 'new':return editPlace(true);
+        case 'edit':return editPlace(false);
+        case 'delete':return removePlace();
+        case 'add':return editFact(-1);
+        case 'fact':return editFact(n);
+        case 'up':case 'down':case 'remove':return modify(n,act);
+        case 'mode':mode=['enter','stay','unknown'][n];break;
+        case 'tag':toggle(tags,[...new Set(p.facts.map(f=>f.tag))][n]);break;
+        case 'change':toggle(changes,p.facts[n].id);break;
+    }
+    renderPreview();
+};
+$('reset').onclick=()=>{reset();renderPreview()};
+$('search').oninput=renderList;
+$('create').onclick=()=>editPlace(true);
+$('book').onclick=()=>editBook(false);
+$('newBook').onclick=()=>editBook(true);
+$('undo').onclick=()=>{
+    if(!prior)return;
+    ({book,current}=prior);prior=null;reset();$('search').value='';persist();render();
+};
+function replace(next){
+    confirmEdit('替换当前档案集','将载入「'+next.name+'」的 '+next.places.length+' 个场景，覆盖当前草稿。需要长期保留时请先导出。',()=>{
+        save(next,next.places[0]?.id??null,true);
+    },'确认载入');
+}
+$('demo').onclick=()=>replace(sample());
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+    const file=e.target.files[0];e.target.value='';
+    if(!file)return;
+    try{
+        if(file.size>5242880)throw Error('文件超过 5 MiB。');
+        const parsed=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+        if(parsed?.places && !parsed.format && Object.keys(parsed).length===1){
+            // Bare static atlas lacks ownership and openness. Require explicit review.
+            const places=parsed.places.map(p=>({...p,state:'closed',adjacent:p.adjacent??[],
+                facts:p.facts.map(f=>({...f,owner:'unknown'}))}));
+            const draft=validate({format:fmt,version:ver,name:'待核验的静态图册',worldId:uid('world'),places});
+            confirmEdit('导入基础图册','共 '+places.length+' 个场景。将替换当前草稿并分配新世界 ID。所有地点默认关闭，事实未分配，需要逐项核验。',()=>save(draft,draft.places[0]?.id??null,true),'确认载入');
+        }else replace(validate(parsed));
+    }catch(err){notify('导入失败，原档案保留。'+(err instanceof SyntaxError?'请检查 JSON 格式。':err.message))}
+};
+$('export').onclick=()=>{
+    const url=URL.createObjectURL(new Blob([JSON.stringify(validate(book),null,2)],{type:'application/json'}));
+    const a=document.createElement('a');a.href=url;a.download=book.name.replace(/[\\/:*?"|]/g,'_')+'.lcp-atlas.json';
+    a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+window.lcpAtlas=()=>structuredClone(validate(book));window.lcpDraft=()=>{validate(book);return structuredClone({worldId:book.worldId,name:book.name,place:active()})};
+current=book.places[0]?.id;
+render();
+})();
+
+</script>
+</body></html>
