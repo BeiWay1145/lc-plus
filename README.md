@@ -2,13 +2,48 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.23.1 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.23.2 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
 - 创建、编辑和预览场景档案，按地点和动态事实调整取材。
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
+
+## v0.23.2 · 人物视角与收藏优先级
+
+同一事件可以有多份获知记录。例如，甲当天只听到一句玩笑，乙知道当事人的理由。甲次日才听到解释，就在同一事件下为甲追加次日的记录。回到前一天时，仍只读当天已知的版本。
+
+先检测 `capabilities().perspectiveMemory === 1` 和 `favoritePriority === 1`。卡侧同步事件时，每条 knowledge 记录使用 viewerId、learnedAt、channel、summary，可另外填写 guidanceSummary。改动已提交的经历须更新事件修订。
+
+| 调用 | 允许使用的事件文本 |
+| --- | --- |
+| personal 模式，本地 review | 当前人物最近已知的 summary，仅供本机查看 |
+| personal 模式，guidance 或 publicOnly | 同一条记录中单独准备的 guidanceSummary，缺失则跳过 |
+| 原有公开指导 | publicSummary。直接 recall 指定 guidance 时也不会取私密 summary |
+
+```js
+const api = window.LCPlus;
+const view = {
+  memoryView: 'personal', viewerId: 'a', asOf: 20,
+  audience: [{actorId: 'a', eventIds: ['e1']}],
+  topic: '留座', budget: 200,
+  favorites: [{
+    viewerId: 'a', branchId: scope.branchId, eventId: 'e1', revisionId: 'r1',
+    commitId: 'c1', messageId: 'm1', candidateId: 's1'
+  }]
+};
+const local = api.recall(scope, {...view, purpose: 'review'});
+const preview = await api.previewGuidance(scope, {
+  ...view, focus: ['a'], target: 'guidance', listenerIds: []
+});
+```
+
+- 需要显式 audience 和该人物的获知记录。在场、参与或收藏都不能授予知情。最新获知时点出现多条并列记录时跳过该事件。没有合适的指导版也不回退到本地摘要、旧版本或公共纪要。
+- 每次指导限定一名明确焦点，不合并多个私有视角，不追加通用关键事实或额外 publicContext。卡侧负责按实际听者审核指导版，不能把私密内容复制进其他外发字段。正式调用仍需原有指导许可。
+- 收藏由卡侧随档管理。仅对当前人物、分支、事件修订与来源全部匹配且命中话题的同分事件优先，受预算和事实去重限制。纯收藏无效，取消传空数组。切回原分支需重新绑定、同步并重传有效收藏，旧预览不能复用。
+
+[视角与排序](ledger.mjs) · [指导取材](runtime.mjs) · [匿名测试](tests/perspective.test.mjs)
 
 ## v0.23.1 · 独立授权与托管提炼
 
@@ -67,10 +102,10 @@ if (result.status === 'success') {
 
 卡侧完成绑定和快照同步后，在「本局档案 → 设置 → 模块设置 → 人物评分预览」开启当前快照许可和模拟评分器许可。切换快照会重置许可。使用 `window.LCPlus.capabilities().rankingPreview === 1` 探测能力，调用 `previewRanking(scope, q)` 取得段落 ID，用 `rankingStats()` 查看评分次数、已确认的远端请求数和计数未知的调用数。
 
-在仓库根目录运行以下命令即可复测评分和提炼调度逻辑，无需酒馆、API 密钥或外部服务。
+在仓库根目录运行以下命令即可复测评分、提炼调度和人物视角，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。

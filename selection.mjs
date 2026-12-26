@@ -40,7 +40,7 @@ export async function rankCandidates(input,selector){
 }
 
 const fields=['focus','autoFocus','maxFocus','topic','profileIds','providedFactIds','eventIds','eventsEnabled',
- 'placeIds','audience','budget','keyFacts','asOf','reserveAdvice','target','listenerIds','sectionPolicy'];
+ 'placeIds','audience','budget','keyFacts','asOf','reserveAdvice','target','listenerIds','sectionPolicy','memoryView','viewerId','favorites'];
 export function selectionKey(q){
  return JSON.stringify(fields.map(k=>[k,q[k]!==undefined,q[k]]));
 }

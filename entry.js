@@ -59,7 +59,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
    if(r.status==='applied')dispatch.onSync(s);
    return r;
  },
- capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.23.1',rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
+ capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.23.2',perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
 const world='harbor-demo', room='library';
 // Two reviewed, public fixtures. No untrusted UI draft can become active.
 const revisions=new Map([['v1','窗边是蓝色长桌 LCP_DESK_73。'],['v2','窗边是绿色矮桌 LCP_TABLE_26。']]);

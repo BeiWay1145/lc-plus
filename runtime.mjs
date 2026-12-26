@@ -99,14 +99,23 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
        (q.reserveAdvice!==undefined&&(!Number.isSafeInteger(q.reserveAdvice)||q.reserveAdvice<0||q.reserveAdvice>3600)))return none('invalid');
    if(q.target!==undefined&&!['rp','guidance'].includes(q.target))return none('invalid','invalid_section_policy');
    // The request object belongs to the card. Pin the binding and selection across awaits.
-   const segmented=q.sectionPolicy!==undefined;
+   const segmented=q.sectionPolicy!==undefined,personal=q.memoryView==='personal';
+   if(q.memoryView!==undefined&&(!personal||q.target!=='guidance'||q.autoFocus||
+     !Array.isArray(q.focus)||q.focus.length!==1||q.focus[0]==='player'||!Array.isArray(q.audience)||
+     (q.viewerId!==undefined&&q.viewerId!==q.focus[0])||
+     q.publicContext!==undefined))return none('invalid','invalid_perspective');
+   if(personal&&q.eventIds!==undefined&&(!Array.isArray(q.eventIds)||q.eventIds.some(x=>typeof x!=='string'||!x.trim())))
+     return none('invalid','invalid_event_scope');
+   if(q.favorites!==undefined&&(!Array.isArray(q.favorites)||q.favorites.length>1024||
+     (q.favorites.length&&!Array.isArray(q.audience))))return none('invalid','invalid_favorites');
+   const pinned=segmented||personal||q.favorites!==undefined;
    let selection;
-   if(segmented){
+   if(pinned){
      s={...s};
      try{selection=selectionKey(q)}catch{return none('invalid','invalid_section_policy')}
    }
    const selectionChanged=()=>{
-     if(!segmented)return false;
+     if(!pinned)return false;
      try{return selectionKey(q)!==selection}catch{return true}
    };
    if(q.previewId!==undefined){
@@ -188,7 +197,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
      const hits=select(share,false);
      const reserve=(auto||policy)&&hits.length?Math.min(Math.floor(share/2),Array.from(hits[0].text).length+1):0;
      const data=q.eventsEnabled===false?{items:[]}:events(s,{diagnostics:preview,viewerId:actor,purpose:'guidance',publicOnly:true,asOf:q.asOf,
-       audience,actorIds:audience||actor==='player'?undefined:[actor],placeIds:q.placeIds,eventIds:q.eventIds,providedFactIds:[...facts],topic:q.topic,relevantOnly:auto&&!ranked[index].named,budget:Math.min(600,Math.max(0,share-reserve-Number(texts.length>0)))});
+       memoryView:q.memoryView,favorites:q.favorites,framed:personal,audience,actorIds:audience||actor==='player'?undefined:[actor],placeIds:q.placeIds,eventIds:q.eventIds,providedFactIds:[...facts],topic:q.topic,relevantOnly:auto&&!ranked[index].named,budget:Math.min(600,Math.max(0,share-reserve-Number(texts.length>0)))});
      for(const row of data.budgetExcluded??[])excluded.set(row.eventId,row);
      if(data.status==='invalid')return none('invalid');
      if(data.reason==='budget')budgetMiss=true;
@@ -214,7 +223,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    const skipped=[...skippedById.values()].filter(row=>!ids.has(row.eventId));
    if(preview){
      const previewId=uid(),material=limit-remaining,reserved=q.reserveAdvice??material;
-     const pins=q.keyFacts===true?ledger.selectedFacts(s,refs,focus,q.asOf,audience):[];
+     const pins=!personal&&q.keyFacts===true?ledger.selectedFacts(s,refs,focus,q.asOf,audience):[];
      const fitted=fitFacts('x'.repeat(reserved),pins,limit);
      for(const {eventId,revisionId} of skipped)excluded.set(eventId,{eventId,revisionId,reason:'overlap'});
      if(q.eventsEnabled!==false)for(const id of q.eventIds??[]){
@@ -230,7 +239,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    if(!refs.length)return {...none('empty',budgetMiss?'budget':(skipped.length||sectionOverlap)?'overlap':'no_match'),skipped};
    match={matchedPeople:matchedActors.size,matchedSources:refs.length,
      selection:ranked.map(({id,basis})=>({id,basis}))};
-   const pins=q.keyFacts===true&&owner!=='none'?ledger.selectedFacts(s,refs,focus,q.asOf,audience):[];
+   const pins=!personal&&q.keyFacts===true&&owner!=='none'?ledger.selectedFacts(s,refs,focus,q.asOf,audience):[];
    let text=texts.join('\n'),mode='local',fallbackReason=null;
    const input=makeInput(text,context);
    if(q.grantId&&!settings.remote){mode='local_fallback';fallbackReason='remote_disabled'}
@@ -250,7 +259,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
        else{text=parsed.text;mode='remote'}
      }else{mode='local_fallback';fallbackReason=r.status==='disabled'?'permit_required':r.status}
    }
-   const adviceRequired=q.guidanceOnly===true||(segmented&&owner!=='none'&&(q.grantId||inject&&q.target==='guidance'));
+   const adviceRequired=q.guidanceOnly===true||personal&&(inject||!!q.grantId)||(segmented&&owner!=='none'&&(q.grantId||inject&&q.target==='guidance'));
    if(adviceRequired&&mode!=='remote')return none('empty',fallbackReason||'permit_required');
    const details=q.keyFacts===true?fitFacts(text,pins,Math.min(q.budget??(auto?800:focus.length*900),3600)):null;
    if(details)text=details.text;

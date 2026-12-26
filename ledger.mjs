@@ -15,13 +15,42 @@ function visible(e,actor,asOf,audience){
  const records=e.knowledge.filter(k=>k.viewerId===actor);
  return records.length?records.some(k=>k.learnedAt<=asOf):e.actorIds.includes(actor);
 }
+// A perspective uses a single time slice. Never combine two channels or fall
+// back to an earlier exportable summary when the newest record has none.
+function knowledgeAt(event,viewer,asOf){
+ let latest,ambiguous=false;
+ for(const row of event.knowledge){
+   if(row.viewerId!==viewer||row.learnedAt>asOf)continue;
+   if(!latest||row.learnedAt>latest.learnedAt){latest=row;ambiguous=false}
+   else if(row.learnedAt===latest.learnedAt)ambiguous=true;
+ }
+ return ambiguous?null:latest;
+}
+function memorySource(e,personal){
+ if(!personal)return e.source;
+ const {commitId,messageId,candidateId}=e.source;
+ return {commitId,messageId,candidateId};
+}
+function favoritesFor(scope,q){
+ const selected=new Set();
+ if(q.favorites===undefined)return selected;
+ check(Array.isArray(q.favorites)&&q.favorites.length<=1024,'invalid favorites');
+ // Only projections from the current branch. A pure bookmark has no event identity.
+ for(const f of q.favorites){
+   if(!f||f.branchId!==scope.branchId||f.viewerId!==q.viewerId)continue;
+   const fields=[f.eventId,f.revisionId,f.commitId,f.messageId,f.candidateId];
+   if(fields.every(v=>typeof v==='string'&&v.length<=200&&v.trim()))selected.add(JSON.stringify(fields));
+ }
+ return selected;
+}
 function normalize(e){
  const a=e.source;
  const entry={continuity:e.continuity==='open'?'open':'normal',eventId:id(e.eventId),revisionId:id(e.revisionId),previousRevisionId:e.previousRevisionId==null?null:id(e.previousRevisionId),
    source:{commitId:id(a.commitId),messageId:id(a.messageId),candidateId:id(a.candidateId),locator:clean(a.locator,300)},
    happenedAt:time(e.happenedAt),placeIds:list(e.placeIds),actorIds:list(e.actorIds),factIds:list(e.factIds),
    publicSummary:e.publicSummary?clean(e.publicSummary,600):'',
-   knowledge:e.knowledge.map(k=>({viewerId:id(k.viewerId),channel:id(k.channel),learnedAt:time(k.learnedAt),summary:clean(k.summary,600)})),
+   knowledge:e.knowledge.map(k=>({viewerId:id(k.viewerId),channel:id(k.channel),learnedAt:time(k.learnedAt),summary:clean(k.summary,600),
+     guidanceSummary:k.guidanceSummary==null||k.guidanceSummary===''?'':clean(k.guidanceSummary,600)})),
    replaces:list(e.replaces??[]),revokes:list(e.revokes??[])};
  entry.keyFact=normalizeFact(e.keyFact,entry);
  return entry;
@@ -137,6 +166,20 @@ export function createLedger(onChange=()=>{}){
    if(!matches(s)||!ready)return result(bound?'stale':'unbound');
    try{
      id(q.viewerId);id(q.purpose);time(q.asOf);
+     const personal=q.memoryView==='personal';
+     check(q.memoryView===undefined||personal,'unknown memory view');
+     const favorites=favoritesFor(s,q);
+     if(personal||favorites.size){
+       check(Array.isArray(q.audience)&&new Set(q.audience.map(a=>id(a.actorId))).size===q.audience.length&&
+         q.audience.every(a=>Array.isArray(a.eventIds)&&a.eventIds.every(v=>id(v)))&&
+         q.audience.some(a=>a.actorId===q.viewerId),'explicit audience required');
+     }
+     if(personal){
+       check(q.purpose==='review'||q.purpose==='guidance','invalid memory purpose');
+       check(q.publicOnly===undefined||typeof q.publicOnly==='boolean','invalid visibility');
+       if(q.eventIds!==undefined)list(q.eventIds);
+     }
+     const localView=personal&&q.purpose==='review'&&!q.publicOnly;
      let overBudget=false;
      const budgetExcluded=[],items=[],refs=[],skipped=[],omittedFactIds=new Set(),used=new Set(list(q.providedFactIds??[]));
      let left=Math.min(6000,q.budget??1200);
@@ -146,33 +189,44 @@ export function createLedger(onChange=()=>{}){
      for(const e of source){
        if(cache.removed.has(e.eventId)||e.happenedAt>q.asOf)continue;
        if(q.audience&&!visible(e,q.viewerId,q.asOf,q.audience))continue;
-       const k=e.knowledge.filter(k=>k.viewerId===q.viewerId&&k.learnedAt<=q.asOf).sort((a,b)=>b.learnedAt-a.learnedAt)[0];
-       const text=(!q.publicOnly&&k?.summary)||e.publicSummary;
-       if(!text||q.eventIds?.length&&!q.eventIds.includes(e.eventId)||
+       const k=personal?knowledgeAt(e,q.viewerId,q.asOf):
+         e.knowledge.filter(k=>k.viewerId===q.viewerId&&k.learnedAt<=q.asOf).sort((a,b)=>b.learnedAt-a.learnedAt)[0];
+       const text=personal?(localView?k?.summary:k?.guidanceSummary):
+         (!q.publicOnly&&q.purpose!=='guidance'&&k?.summary)||e.publicSummary;
+       if(!text||(personal?q.eventIds!==undefined:q.eventIds?.length)&&!q.eventIds.includes(e.eventId)||
           ['actorIds','placeIds'].some(f=>q[f]?.length&&!q[f].some(x=>e[f].includes(x))))continue;
        const relevance=score(text);
        if(q.relevantOnly&&!relevance&&e.continuity!=='open')continue;
-       ranked.push({e,text,priority:(relevance?100:0)+Math.min(40,relevance)+(e.continuity==='open'?50:0)});
+       const favorite=!!relevance&&favorites.size>0&&favorites.has(JSON.stringify([
+         e.eventId,e.revisionId,e.source.commitId,e.source.messageId,e.source.candidateId]));
+       ranked.push({e,text,favorite,k,priority:(relevance?100:0)+Math.min(40,relevance)+(e.continuity==='open'?50:0)});
      }
-     if(q.topic||q.relevantOnly)ranked.sort((a,b)=>b.priority-a.priority);
-     for(const {e,text} of ranked){
+     if(q.topic||q.relevantOnly)ranked.sort((a,b)=>b.priority-a.priority||Number(b.favorite)-Number(a.favorite));
+     for(const {e,text,favorite,k} of ranked){
        const overlaps=e.factIds.filter(x=>used.has(x));
        if(overlaps.length){
          overlaps.forEach(x=>omittedFactIds.add(x));
          const collateralFactIds=e.factIds.filter(x=>!used.has(x));
-         skipped.push({eventId:e.eventId,revisionId:e.revisionId,source:e.source,matchedFactIds:overlaps,
+         skipped.push({eventId:e.eventId,revisionId:e.revisionId,source:memorySource(e,personal),matchedFactIds:overlaps,
            collateralFactIds,reason:collateralFactIds.length?'partial_overlap':'full_overlap'});
          continue;
        }
-       const size=Array.from(text).length;
+       // Charge the same scope label and separator as prepare() before consuming
+       // the event or its fact keys. A longer favorite must not crowd out a fit.
+       const size=Array.from(text).length+(personal&&q.framed===true?
+         Array.from('【知情范围 '+viewerLabel(s,q.viewerId)+'】').length+Number(items.length>0):0);
        if(size>left){
          overBudget=true;
          if(q.diagnostics)budgetExcluded.push({eventId:e.eventId,revisionId:e.revisionId,reason:'budget'});
          continue;
        }
        left-=size;e.factIds.forEach(x=>used.add(x));
-       items.push({eventId:e.eventId,text,public:text===e.publicSummary,actorIds:e.actorIds,placeIds:e.placeIds});
-       refs.push({eventId:e.eventId,revisionId:e.revisionId,source:e.source,factIds:e.factIds});
+       if(personal)items.push({eventId:e.eventId,text,public:false,viewerId:q.viewerId,
+         ...(localView?{channel:k.channel,learnedAt:k.learnedAt}:{})});
+       else items.push({eventId:e.eventId,text,public:text===e.publicSummary,actorIds:e.actorIds,placeIds:e.placeIds});
+       refs.push({eventId:e.eventId,revisionId:e.revisionId,
+         source:memorySource(e,personal),
+         factIds:e.factIds,...(favorite?{favorite:true}:{}),...(personal?{viewerId:q.viewerId,memoryView:'personal'}:{})});
      }
      return structuredClone({status:items.length?'success':'empty',reason:items.length?'matched':overBudget?'budget':skipped.length?'overlap':'no_match',items,refs,skipped,...(q.diagnostics?{budgetExcluded}:{}),omittedFactIds:[...omittedFactIds]});
    }catch{return result('invalid')}
