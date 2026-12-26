@@ -1,3 +1,4 @@
+import {createRanking} from './ranking.mjs';
 import {policiesFor} from './sections.mjs';
 import {rankCandidates,selectionKey} from './selection.mjs';
 import {fitFacts} from './key-facts.mjs';
@@ -11,7 +12,8 @@ const modules={scene:'场景注入',recall:'事件召回',guidance:'指导注入
 const defaults={scene:true,recall:true,guidance:true,actions:false};
 const room=s=>JSON.stringify([s.worldId,s.lineageId,s.instanceId,s.branchId]);
 const policy=s=>JSON.stringify([room(s),s.permissionRevision]);
-export function createRuntime({ledger,dispatch,guidance,get,checkPrompt,reset=()=>{}}){
+export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,reset=()=>{}}){
+ const ranking=createRanking({ledger,settings:effectiveSettings,target:()=>identity(get()),isQuiet});
  let grant,seq=0;
  const drafts=new Map(),used=new Set(),receipts=new Map();
  const keys=()=>['global','card:'+get().characters?.[get().characterId]?.avatar,'chat:'+identity(get())];
@@ -39,7 +41,7 @@ export function createRuntime({ledger,dispatch,guidance,get,checkPrompt,reset=()
    if(grant&&r.status==='bound'&&(grant.room!==policy(s)||grant.target!==identity(get())))revokeTurns();
    return r;
  }
- function changed(){revokeTurns();dispatch.setEnabled(effectiveSettings().remote);reset()}
+ function changed(){ranking.reset();revokeTurns();dispatch.setEnabled(effectiveSettings().remote);reset()}
  function events(scope,q){
    if(!effectiveSettings().recall)return {status:'disabled',items:[],refs:[]};
    return ledger.recall(scope,q);
@@ -308,10 +310,16 @@ export function createRuntime({ledger,dispatch,guidance,get,checkPrompt,reset=()
    <label><input type="checkbox" id="forbid">本层禁止所有 LCP 外发</label>
    <label><input type="checkbox" id="emergency">全局紧急停用注入、召回与外发</label>
    <button id="save-modules">保存并撤回旧许可</button>
+   <h2>人物评分预览 · 本地模拟</h2>
+   <p>供卡侧联调，只比较已批准的摘要，不外发、不改变正文。两个开关立即生效，切换快照或保存模块设置后重新授权。</p>
+   <label><input type="checkbox" id="rank-enable">允许当前快照预览评分</label>
+   <label><input type="checkbox" id="rank-provider">允许模拟评分器处理候选</label>
+   <div class="note" id="rank-stats"></div>
    <h2>公开纪要 · 限轮指导</h2><p>卡侧须在生成前调用 prepare。只允许当前分支和权限版本，最长半小时。独立外发另需在「授权与模型」中许可。</p>
    <label>焦点人物 ID（逗号分隔；player 表示公开全局）<input id="allow-focus" value="player"></label>
    <label>最多轮数<select id="allow-turns"><option>1</option><option>3</option><option>5</option></select></label>
    <button id="grant-turns">授予指导许可</button> <button id="stop-turns">撤销</button><div id="permit" class="note"></div>`;
+   ranking.mount($,feedback);
    const show=()=>$('permit').textContent=grant?'剩余 '+grant.left+' 轮 · '+grant.focus.join('、'):'无指导许可';
    function fill(){
      const d=read(),layer=d[keys()[+$('level').value]]||{};
@@ -333,5 +341,5 @@ export function createRuntime({ledger,dispatch,guidance,get,checkPrompt,reset=()
    });
    click('stop-turns',()=>{revokeTurns();show()});
  }};
- return {review,controls,changed,revokeTurns,api:{bind,effectiveSettings,recall:events,previewGuidance,rankCandidates,prepare:(s,q)=>prepare(s,q),proposeCorrection,pendingCorrections,ackCorrection,revokeTurns,suggestions}};
+ return {review,controls,changed,revokeTurns,resetRanking:ranking.reset,api:{previewRanking:ranking.preview,rankingStats:ranking.stats,bind,effectiveSettings,recall:events,previewGuidance,rankCandidates,prepare:(s,q)=>prepare(s,q),proposeCorrection,pendingCorrections,ackCorrection,revokeTurns,suggestions}};
 }

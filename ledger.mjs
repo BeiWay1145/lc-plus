@@ -248,5 +248,10 @@ export function createLedger(onChange=()=>{}){
    if(!ready)return null;
    return JSON.stringify([cache.path,[...cache.rows],Array.from(cache.removed).sort(),cache.profiles,cache.preferences,[...cache.canon],cache.canonAsOf]);
  }
- return {bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
+ function rankProfile(s,actor,version){
+   if(!ready||!matches(s))return null;
+   const p=cache.profiles.find(x=>x.id===actor&&x.version===version);
+   return p?.sections?structuredClone(p):null;
+ }
+ return {rankProfile,bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
 }

@@ -46,7 +46,7 @@ export function policiesFor(q,profiles){
  return policies;
 }
 
-export function selectSections(p,topic,provided,policy,{available=3600,newline=false,exclude}={}){
+export function selectSections(p,topic,provided,policy,{available=3600,newline=false,exclude,order}={}){
  if(!policy||policy.version!==p.version)return [];
  const score=topicScorer(topic),ranked=[],used=new Set(provided),seen=new Set(),counts=new Map(),hits=[];
  let left=policy.bodyBudget;
@@ -55,7 +55,7 @@ export function selectSections(p,topic,provided,policy,{available=3600,newline=f
    const ref={kind:'habitat',actorId:p.id,id:p.id,version:p.version,sectionId:row.id,type:row.type};
    const reject=reason=>{exclude?.({...ref,reason})};
    if(row.factIds.some(id=>used.has(id))){reject('overlap');continue}
-   const weight=score(row.text);
+   const weight=order ? order.get(row.id) : score(row.text);
    if(!weight){reject('irrelevant');continue}
    ranked.push({row,ref,weight,reject});
  }
