@@ -1,3 +1,4 @@
+import {readPending,matchesPrefix} from './batch.mjs';
 import {readSections,selectSections} from './sections.mjs';
 import {normalizeFact} from './key-facts.mjs';
 import {clean,check} from './journal.mjs';
@@ -102,6 +103,7 @@ export function createLedger(onChange=()=>{}){
      const path=list(p.path),entries=p.entries.map(normalize),dead=list(p.tombstones??[]);
      const pathIds=new Set(path);
      check(pathIds.size===path.length&&path.at(-1)===s.commitId,'path');
+     const pendingTurns=readPending(p.pendingTurns,path,s);
      const profiles=p.profiles===undefined?(delta?cache?.profiles:[]):p.profiles.map(row=>{
        if(row.sections!==undefined){
          const actor=id(row.id);
@@ -117,7 +119,7 @@ export function createLedger(onChange=()=>{}){
      check(p.canon===undefined||Array.isArray(p.canon),'invalid canon');
      const canon=p.canon===undefined&&delta?cache?.canon??new Map():canonRules(p.canon??[]);
      const canonAsOf=p.canonAsOf===undefined?null:time(p.canonAsOf);
-     const sig=JSON.stringify([[...canon],canonAsOf,profiles,p.mode,p.baseCommitId,path,entries,dead,p.preferences??null]);
+     const sig=JSON.stringify([[...canon],canonAsOf,profiles,p.mode,p.baseCommitId,path,pendingTurns,entries,dead,p.preferences??null]);
      if(ready&&signature===sig)return {status:'duplicate',commitId:s.commitId};
      if(ready)return {status:'conflict'};
      if(delta&&(!cache||p.baseCommitId!==cache.scope.commitId||p.baseCommitId!==s.parentCommitId||path.at(-2)!==p.baseCommitId||
@@ -144,7 +146,7 @@ export function createLedger(onChange=()=>{}){
        if(!byActor.has(actor))byActor.set(actor,[]);
        byActor.get(actor).push(e);
      }
-     cache={scope:bound,profiles,path,rows,removed,preferences,ordered,byActor,canon,canonAsOf};signature=sig;ready=true;
+     cache={scope:bound,profiles,path,pendingTurns,rows,removed,preferences,ordered,byActor,canon,canonAsOf};signature=sig;ready=true;
      return {status:'applied',commitId:s.commitId};
    }catch{return result('invalid')}
  }
@@ -308,5 +310,6 @@ export function createLedger(onChange=()=>{}){
    return p?.sections?structuredClone(p):null;
  }
  const selectedPath=s=>ready&&matches(s)?[...cache.path]:null;
- return {selectedPath,rankProfile,bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
+ const batchMatches=(s,sources)=>ready&&matches(s)&&matchesPrefix(cache.pendingTurns,sources);
+ return {batchMatches,selectedPath,rankProfile,bind,sync,recall,checkCanon,sceneRule,invalidate,state,revision,nextEpoch,habitat,viewerLabel,viewers,selectedFacts,choose,viewKey,matches:s=>ready&&matches(s)};
 }

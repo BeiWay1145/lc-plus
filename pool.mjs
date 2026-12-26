@@ -132,6 +132,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    history.set(x.id,meta);
    if(history.size>256)history.delete(history.keys().next().value);
    const out={...structuredClone(meta),...(status==='success'&&value.data!==undefined?{data:value.data}:value.text!==undefined?{text:value.text}:{})};
+   if(status==='success'&&x.job.batchSources)out.sources=structuredClone(x.job.batchSources);
    x.settle(out);
    x.resolve(out);queueMicrotask(pump);
    return out;
@@ -215,6 +216,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    const kind=follow?'extract':reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
    const receipt={id,kind,stage:'queued',status:'queued',reserved:false,sent:false,started:false,
      finishReason:null,usage:null,missingUsage:[...tokenFields],createdAt:Date.now(),endedAt:null,adopted:null};
+   if(follow&&j.batchSources)receipt.batchSize=j.batchSources.length;
    receipts.set(id,receipt);
    if(receipts.size>receiptLimit)receipts.delete(receipts.keys().next().value);
    totals[kind].requested++;

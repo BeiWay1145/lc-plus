@@ -2,13 +2,46 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.23.2 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.24.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
 - 创建、编辑和预览场景档案，按地点和动态事实调整取材。
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
+
+## v0.24.0 · 多轮托管提炼
+
+在「本局档案 → 设置 → 授权与模型 → 卡侧调用」选择「事实提炼」，勾选批量发送并重新授权。默认仅单轮。批量与单轮共用提炼模型和许可期限，正常跨楼请选连续许可。`revokeBatch()` 单独撤销批量，`revokeExtraction()` 撤销全部提炼。额外前情仍需单独勾选。
+
+卡侧在每次 `sync(scope, snapshot)` 或增量同步时提供 `pendingTurns`，按选中路径排列全部待处理正文（包括在途来源）。省略视为空。每项含 `commitId, parentCommitId, messageId, candidateId, inputRevision, replyRevision, digest`。前驱指路径上的直接前驱，首项提交的前驱为空时用 `null`。修订用非空字符串，摘要用 `await api.turnDigest({input, reply})` 对原样文本计算。来源投影变化时以新 epoch 重新绑定、同步。
+
+以下示例在已同步的卡侧异步函数中执行。`pairs` 和 `pendingTurns` 一一对应，`count` 为本批可容纳的 1～4 轮。卡侧先保存发送意图，按分支、任务版本和有序来源生成稳定的 `batchKey`。
+
+```js
+const api = window.LCPlus;
+const caps = api?.capabilities?.();
+if (caps?.batchExtraction !== 1 || !caps.batchGrantId) return;
+const ticket = await api.submitExtractionBatch({
+  scope, poolId: 'default', grantId: caps.batchGrantId,
+  task: 'turn-extract-v1', idempotencyKey: batchKey,
+  sources: pendingTurns.slice(0, count), priority: 30,
+  estimatedInputTokens, expectedOutputTokens: 1024,
+  deadlineMs: Date.now() + 60000
+}, {
+  instruction: '仅提炼已确认的约定，每项 value 含约定文本 agreement。',
+  turns: pairs.slice(0, count)
+});
+const result = await ticket.result;
+// success 后用 result.sources 映射 result.data.changes，再复核业务条件。
+```
+
+- 整批输入、回复、指令、可选前情分别最多 12000、48000、4000、3000 个 UTF-16 码元。按整轮拆分，输出预算 1～4096 词元。可读 `caps.batchLimits`。模型收到任务指令、从 1 开始编号的输入与回复，以及获准的前情。卡侧须先筛选可外发文本。
+- 例如 `{"changes":[{"at":3,"evidence":[2,3],"value":{"agreement":"批准维修"}}]}`。证据轮号非空、递增且在批内，最后一项等于 at。变化按 at 非降序排列。空对象等同空变化。无效证据、截断或失效均不交付部分结果。
+- 每次只领取待处理队首的一批。当前页面内批量在途互斥，成功交付的同分支同修订来源不能换键重领。正常追加一轮时保留已发批次并复核来源，未发旧票等终态后重算。重抽或修订使在途来源不匹配时整批失效。切回原候选不会复活旧票。
+- 用 `ticketState(ticket.id)` 和 `callReceipts()` 核对发送。发送状态不明、冲突或已发未确认时禁止自动重发。LCP 不扫描历史或写存档。卡侧负责持久去重、业务校验、逐轮提交和分支恢复。刷新后需重新授权。
+
+[来源和证据校验](batch.mjs) · [许可与提交](dispatch.mjs) · [匿名回归](tests/batch.test.mjs)
 
 ## v0.23.2 · 人物视角与收藏优先级
 
@@ -105,7 +138,7 @@ if (result.status === 'success') {
 在仓库根目录运行以下命令即可复测评分、提炼调度和人物视角，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。

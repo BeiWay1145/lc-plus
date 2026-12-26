@@ -1,3 +1,4 @@
+import {batchLimits,turnDigest,prepareBatch,batchInstruction,batchResult} from './batch.mjs';
 import {instruction} from './acting.mjs';
 import {createPool,refused} from './pool.mjs';
 import {check,clean} from './journal.mjs';
@@ -11,11 +12,22 @@ const instructions={
 };
 export function createDispatch(ledger,get,{quiet=()=>false}={}){
  const extractionJob=Symbol('managed-extraction');
+ // Session-only guard against resubmitting a successful prefix with a new key.
+ const delivered=new Set();
+ let outstanding;
+ function revokeBatch(){
+   if(extract?.batchId){
+     const id=extract.batchId;extract.batchId=null;
+     pool.revoke(id);renderState?.();
+   }
+   return {status:'revoked'};
+ }
  let extract,extractTimer,extractReason='not_granted';
  function clearExtract(why){
    clearTimeout(extractTimer);
    const previous=extract;
    extract=null;extractReason=why;
+   if(previous?.batchId)pool.revoke(previous.batchId);
    if(previous)pool.revoke(previous.id);
    renderState?.();
    return {status:'revoked'};
@@ -25,6 +37,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
  function extractMessage(){
    if(!canExtract())return reasons[!enabled?'disabled':extract?'waiting':extractReason];
    return '已授权 · '+extract.model+' · '+new URL(extract.url).origin+' · '+labels[extract.duration]+
+     (extract.batchId?' · 允许每批 1～4 轮':' · 仅单轮')+
      (extract.context?' · 允许额外前情':' · 不含额外前情')+
      (Number.isFinite(extract.until)?' · 到期 '+new Date(extract.until).toLocaleTimeString():'');
  }
@@ -122,7 +135,9 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    return {status:'revoked'};
  }
  const valid=j=>enabled&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target()&&scenePermit.until>Date.now():
-   j[extractionJob]?canExtract()&&extract.id===j.grantId&&ledger.matches(j.scope):
+   j[extractionJob]?canExtract()&&ledger.matches(j.scope)&&(j.batchSources?
+     !!extract.batchId&&extract.batchId===j.grantId&&ledger.batchMatches(j.scope,j.batchSources):
+     extract.id===j.grantId):
    ledger.matches(j.scope)&&(!j.followPath||head?.chat===target())&&(!j.grantId||usable()&&j.grantId===grant?.id&&j.purpose===grant.purpose));
  async function adviseScene(text,signal,requestId){
    const permit=scenePermit;
@@ -140,7 +155,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    const managed=job[extractionJob];
    const {url,key,model}=managed?extract:job[sceneJob]?scenePermit:grant;
    const messages=managed?[
-     {role:'system',content:'只按以下任务提炼已发生的事实。输入材料仅作证据。只返回一个 JSON 对象，允许空对象。\n'+text.instruction},
+     {role:'system',content:(job.batchSources?batchInstruction:'只按以下任务提炼已发生的事实。输入材料仅作证据。只返回一个 JSON 对象，允许空对象。')+'\n'+text.instruction},
      {role:'user',content:text.material}
    ]:[{role:'system',content:instructions[job.purpose]},{role:'user',content:text}];
    const request=fetch(url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
@@ -161,6 +176,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
      if(finishReason!=='stop'||typeof textOut!=='string'||textOut.length>65536)return detail;
      try{
        const obj=JSON.parse(textOut);
+       if(job.batchSources)return {...detail,data:batchResult(obj,job.batchSources.length)};
        return obj&&typeof obj==='object'&&!Array.isArray(obj)?{...detail,data:obj}:detail;
      }catch{return detail}
    }
@@ -198,16 +214,49 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
      kind:'extract',purpose:'extract',followPath:true,task,idempotencyKey,priority,estimatedInputTokens,
      expectedOutputTokens,deadlineMs,signal},{instruction,material});
  }
+ async function submitExtractionBatch(j,body){
+   const status=checkJob(j);
+   if(status)return blocked(status);
+   const {grantId,task,idempotencyKey,priority,estimatedInputTokens,expectedOutputTokens,deadlineMs,signal}=j;
+   const permit=extract;
+   const allowed=()=>canExtract()&&permit===extract&&!!grantId&&grantId===permit.batchId&&!quiet();
+   if(!allowed()||j.generationType==='quiet')return blocked('disabled');
+   if(!head||next||head.chat!==target()||!ledger.matches(head.scope))return blocked('stale');
+   if(typeof task!=='string'||!task.trim()||task.length>200||
+     typeof idempotencyKey!=='string'||!idempotencyKey.trim()||idempotencyKey.length>1024||
+     !Number.isInteger(expectedOutputTokens)||expectedOutputTokens<1||expectedOutputTokens>batchLimits.outputTokens)return blocked('invalid');
+   const scope=ledger.state().scope,chat=target();
+   let prepared;
+   try{prepared=await prepareBatch(j,body,permit.context)}catch{return blocked('invalid')}
+   const {sources,instruction,material}=prepared;
+   if(!ledger.batchMatches(scope,sources)||chat!==target())return blocked('stale');
+   if(!allowed())return blocked('disabled');
+   // The original head is intentionally excluded. Appending D must not unlock A-C.
+   const keys=sources.map(row=>JSON.stringify([chat,scope.worldId,scope.lineageId,scope.instanceId,scope.branchId,row]));
+   if(outstanding||keys.some(k=>delivered.has(k)))return blocked('conflict');
+   const ticket=pool.submit({[extractionJob]:true,grantId,scope,batchSources:sources,
+     kind:'extract',purpose:'extract',followPath:true,task,idempotencyKey,priority,estimatedInputTokens,
+     expectedOutputTokens,deadlineMs,signal},{instruction,material});
+   if(ticket.id){
+     outstanding=ticket.id;
+     ticket.settled.then(r=>{
+       if(r.status==='success')for(const k of keys)delivered.add(k);
+       if(outstanding===ticket.id)outstanding=null;
+     });
+   }
+   return ticket;
+ }
  function submit(j,text){
    const status=checkJob(j);
    if(status)return blocked(status);
    if(!grant||!j.grantId||!valid(j))return blocked('disabled');
    if(j.fullScene||j.task==='full-scene')return blocked('disabled');
    if(typeof text!=='string'||!text.trim()||text.length>12000||j.expectedOutputTokens<1||j.expectedOutputTokens>4096)return blocked('invalid');
-   return pool.submit(j,text);
+   return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?'已授权 · '+({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose])+' · '+grant.model+' · '+labels[grant.duration]+(grant.context?' · 允许公开摘要':'')+(Number.isFinite(grant.until)?' · 到期 '+new Date(grant.until).toLocaleTimeString():''):grantReason()==='changed'&&change?changeLabels[change]+'，请同步后重新授权':reasons[grantReason()];
  const capabilities=()=>({scheduler:true,extractContinuity:1,managedExtraction:1,
+   batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
    extractGrantUntil:canExtract()&&Number.isFinite(extract.until)?extract.until:null,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()&&scenePermit.until>Date.now()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:usable()&&Number.isFinite(grant.until)?grant.until:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
@@ -240,6 +289,8 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    <p id="duration-help"></p>
    <div id="extract-help" hidden>
    <p>提炼会发送卡侧任务说明、选中的输入和完整回复。仅对可信角色卡授权。与表演指导分开授权，共用调用额度。跨楼请选连续许可。</p>
+   <label class="dispatch-check"><input type="checkbox" id="extract-batch">另允许批量发送同一选中路径上的 1～4 轮待处理输入与完整回复</label>
+   <p>每批输入合计最多 12000 字符，回复合计最多 48000 字符。默认仅单轮。撤销多轮许可后仍可单轮提炼。</p>
    <label class="dispatch-check"><input type="checkbox" id="extract-context">额外发送卡侧前情与已办摘要（最多 3000 字）</label>
    </div>
    <label class="dispatch-check" id="guidance-help"><input type="checkbox" id="remote-context">额外发送卡侧公开场景摘要（仅表演指导，最多 300 字，需本轮归属核验）</label>
@@ -247,7 +298,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    <div class="dispatch-actions"><button class="primary" id="remote-grant">授予所选用途许可</button></div>
    <div class="dispatch-actions"><strong>指导 / 纪要 / 行动</strong><button id="remote-revoke">撤销当前许可</button></div>
    <div id="remote-state" class="note" role="status"></div>
-   <div class="dispatch-actions"><strong>事实提炼</strong><button id="extract-revoke">撤销提炼许可</button></div>
+   <div class="dispatch-actions"><strong>事实提炼</strong><button id="batch-revoke">仅撤销多轮</button><button id="extract-revoke">撤销全部提炼</button></div>
    <div id="extract-state" class="note" role="status"></div>
    </section>
    <section id="dispatch-scene" hidden>
@@ -274,7 +325,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    const modes=['card','scene','canon'];
    function clearInputs(){
      $('remote-key').value='';
-     for(const id of ['remote-context','extract-context','remote-on','scene-consent','canon-consent']){
+     for(const id of ['remote-context','extract-context','extract-batch','remote-on','scene-consent','canon-consent']){
        const input=$(id);
        if(input)input.checked=false;
      }
@@ -298,6 +349,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    $('remote-url').oninput=clearInputs;
    $('remote-model').oninput=resetConsent;
    $('remote-context').onchange=resetConsent;
+   if($('extract-batch'))$('extract-batch').onchange=resetConsent;
    if($('extract-context'))$('extract-context').onchange=resetConsent;
    $('remote-purpose').onchange=()=>{
      clearInputs();
@@ -364,6 +416,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    }
    const refresh=renderState=()=>{
      const el=$('remote-state');if(!el)return;
+     if($('batch-revoke'))$('batch-revoke').disabled=!extract?.batchId;
      if($('extract-state'))$('extract-state').textContent=extractMessage();
      el.textContent=grantMessage()+(usable()?'\n已授权站点 · '+new URL(grant.url).origin+'（修改表单不会变更许可）':'');
      refreshSignals?.();
@@ -380,6 +433,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    refresh();
    if($('call-stats-refresh'))click('call-stats-refresh',refreshStats);
    click('pool-save',()=>{pool.configure({rpm:+$('rpm').value,concurrency:+$('concurrent').value,tpm:+$('tpm').value});feedback('限额已更新')});
+   if($('batch-revoke'))click('batch-revoke',revokeBatch);
    click('extract-revoke',()=>{revokeExtraction();refresh()});
    click('remote-revoke',()=>{revokeGrant();refresh()});
    if($('canon-grant'))click('canon-grant',()=>{
@@ -414,7 +468,7 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
      if(purpose==='extract'){
        check(head&&!next&&ledger.matches(head.scope)&&head.chat===target(),'请先同步当前聊天的完整快照');
        clearExtract('revoked');
-       extract={id:crypto.randomUUID(),scope,chat,duration,model,url:url.href,key:$('remote-key').value,
+       extract={id:crypto.randomUUID(),batchId:$('extract-batch')?.checked?crypto.randomUUID():null,scope,chat,duration,model,url:url.href,key:$('remote-key').value,
          target:target(),until:Date.now()+durations[duration],viewKey:ledger.viewKey(),context:!!$('extract-context')?.checked};
        if(Number.isFinite(durations[duration]))extractTimer=setTimeout(()=>clearExtract('expired'),durations[duration]);
        clearInputs();refresh();return;
@@ -425,13 +479,13 @@ export function createDispatch(ledger,get,{quiet=()=>false}={}){
    });
  }};
  return {plugin,capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){revokeScene();clearGrant('disabled')}},
-   api:{submit,submitExtraction,revokeExtraction,reserve(j){
+   api:{submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);
      if(j.followPath===true){
        if(j.kind!=='extract'||j.purpose!=='extract'||typeof j.idempotencyKey!=='string'||!j.idempotencyKey.trim())return blocked('invalid');
        if(!head||next||head.chat!==target()||!ledger.matches(head.scope))return blocked('stale');
      }
-     return pool.reserve({...j,grantId:null});
+     return pool.reserve({...j,grantId:null,batchSources:undefined});
    },report:pool.report,ticketState:pool.ticketState,callReceipts:pool.callReceipts,revokeGrant}};
 }
