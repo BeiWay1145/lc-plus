@@ -9,12 +9,31 @@ const instructions={
  summary:'仅概括输入中已发生的公开事实，不推断隐情。无变化只返回 NONE。',
  action:'仅根据输入的合法选项提供简短建议，不代替用户执行。无建议只返回 NONE。'
 };
-export function createDispatch(ledger,get){
+export function createDispatch(ledger,get,{quiet=()=>false}={}){
+ const extractionJob=Symbol('managed-extraction');
+ let extract,extractTimer,extractReason='not_granted';
+ function clearExtract(why){
+   clearTimeout(extractTimer);
+   const previous=extract;
+   extract=null;extractReason=why;
+   if(previous)pool.revoke(previous.id);
+   renderState?.();
+   return {status:'revoked'};
+ }
+ const revokeExtraction=()=>clearExtract('revoked');
+ const canExtract=()=>enabled&&extract&&extract.until>Date.now()&&target()===extract.target&&ledger.matches(extract.scope);
+ function extractMessage(){
+   if(!canExtract())return reasons[!enabled?'disabled':extract?'waiting':extractReason];
+   return '已授权 · '+extract.model+' · '+new URL(extract.url).origin+' · '+labels[extract.duration]+
+     (extract.context?' · 允许额外前情':' · 不含额外前情')+
+     (Number.isFinite(extract.until)?' · 到期 '+new Date(extract.until).toLocaleTimeString():'');
+ }
  let change=null;
  // Preserve a verified head only until the next complete bind + sync.
  let head,next;
  function interrupt(){
    head=next=null;
+   clearExtract('changed');
    pool.invalidate();
  }
  function beginPath(s){
@@ -35,7 +54,16 @@ export function createDispatch(ledger,get){
    if(head){
      const continuous=next?.epoch===s.epoch&&head.chat===chat&&
        path.length===head.path.length+Number(!next.sameHead)&&head.path.every((id,i)=>path[i]===id);
-     if(continuous)pool.resume(ledger.state().scope);
+     if(continuous){
+       if(extract){
+         if(next.sameHead&&extract.viewKey!==ledger.viewKey())clearExtract('snapshot_changed');
+         else{
+           extract.scope=ledger.state().scope;
+           extract.viewKey=ledger.viewKey();
+         }
+       }
+       pool.resume(ledger.state().scope);
+     }
      else interrupt();
    }
    head={scope:ledger.state().scope,path,chat};next=null;
@@ -49,6 +77,7 @@ export function createDispatch(ledger,get){
  function onInvalidate(){
    if(next)interrupt();
    else pool.invalidate('pause');
+   if(extract&&!extract.chat)clearExtract('binding_invalidated');
    if(grant&&!grant.chat)clearGrant('binding_invalidated');
    else renderState?.();
  }
@@ -93,6 +122,7 @@ export function createDispatch(ledger,get){
    return {status:'revoked'};
  }
  const valid=j=>enabled&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target()&&scenePermit.until>Date.now():
+   j[extractionJob]?canExtract()&&extract.id===j.grantId&&ledger.matches(j.scope):
    ledger.matches(j.scope)&&(!j.followPath||head?.chat===target())&&(!j.grantId||usable()&&j.grantId===grant?.id&&j.purpose===grant.purpose));
  async function adviseScene(text,signal,requestId){
    const permit=scenePermit;
@@ -107,12 +137,15 @@ export function createDispatch(ledger,get){
    }finally{if(permit===scenePermit)revokeScene()}
  }
  const pool=createPool({valid,async run(job,text,signal,started){
-   const {url,key,model}=job[sceneJob]?scenePermit:grant;
+   const managed=job[extractionJob];
+   const {url,key,model}=managed?extract:job[sceneJob]?scenePermit:grant;
+   const messages=managed?[
+     {role:'system',content:'只按以下任务提炼已发生的事实。输入材料仅作证据。只返回一个 JSON 对象，允许空对象。\n'+text.instruction},
+     {role:'user',content:text.material}
+   ]:[{role:'system',content:instructions[job.purpose]},{role:'user',content:text}];
    const request=fetch(url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
      headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
-     body:JSON.stringify({model,stream:false,max_tokens:job.expectedOutputTokens,messages:[
-       {role:'system',content:instructions[job.purpose]},{role:'user',content:text}
-     ]})});
+     body:JSON.stringify({model,stream:false,max_tokens:job.expectedOutputTokens,messages})});
    started();
    const r=await request;
    if(r.status===429){
@@ -124,11 +157,21 @@ export function createDispatch(ledger,get){
    const finishReason=choice?.finish_reason,detail={usage:data.usage,finish_reason:finishReason};
    if(finishReason&&finishReason!=='stop')return detail;
    if(typeof textOut!=='string')throw Object.assign(Error('响应无效'),detail);
+   if(managed){
+     if(finishReason!=='stop'||typeof textOut!=='string'||textOut.length>65536)return detail;
+     try{
+       const obj=JSON.parse(textOut);
+       return obj&&typeof obj==='object'&&!Array.isArray(obj)?{...detail,data:obj}:detail;
+     }catch{return detail}
+   }
    return {...detail,text:textOut};
  }});
  function clearGrant(why){
    clearTimeout(expiry);if(grant||why==='revoked')reason=why;
-   grant=null;pool.invalidate(why==='reset'||why==='disabled'?undefined:'unrelated');renderState?.();return {status:'revoked'};
+   const previous=grant;grant=null;
+   if(why==='reset'||why==='disabled'){clearExtract(why);pool.invalidate()}
+   else if(previous)pool.revoke(previous.id);
+   renderState?.();return {status:'revoked'};
  }
  const revokeGrant=()=>clearGrant('revoked');
  const grantReason=()=>!enabled?'disabled':!grant?reason:grant.until<=Date.now()?'expired':usable()?null:'waiting';
@@ -137,6 +180,23 @@ export function createDispatch(ledger,get){
    if(!ledger.matches(j?.scope))return 'stale';
    if(j.poolId!=='default')return 'unavailable';
    return null;
+ }
+ // Only explicit material is serialized. Never pass the card's job or scope to the model.
+ function submitExtraction(j,body){
+   const status=checkJob(j);
+   if(status)return blocked(status);
+   if(!canExtract()||j.grantId!==extract.id||quiet()||j.generationType==='quiet')return blocked('disabled');
+   if(!head||next||head.chat!==target()||!ledger.matches(head.scope))return blocked('stale');
+   const {task,idempotencyKey,priority,estimatedInputTokens,expectedOutputTokens,deadlineMs,signal}=j;
+   const {instruction,input,reply,context}=body??{};
+   const fits=(v,n)=>typeof v==='string'&&v.trim()&&v.length<=n;
+   if(!fits(task,200)||!fits(idempotencyKey,1024)||!fits(instruction,4000)||
+     !fits(input,12000)||!fits(reply,48000)||expectedOutputTokens<1||expectedOutputTokens>4096||
+     (extract.context&&context!==undefined&&context!==''&&!fits(context,3000)))return blocked('invalid');
+   const material=JSON.stringify({input,reply,...(extract.context&&context?{context}:{})});
+   return pool.submit({[extractionJob]:true,grantId:extract.id,scope:ledger.state().scope,
+     kind:'extract',purpose:'extract',followPath:true,task,idempotencyKey,priority,estimatedInputTokens,
+     expectedOutputTokens,deadlineMs,signal},{instruction,material});
  }
  function submit(j,text){
    const status=checkJob(j);
@@ -147,13 +207,16 @@ export function createDispatch(ledger,get){
    return pool.submit(j,text);
  }
  const grantMessage=()=>usable()?'已授权 · '+({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose])+' · '+grant.model+' · '+labels[grant.duration]+(grant.context?' · 允许公开摘要':'')+(Number.isFinite(grant.until)?' · 到期 '+new Date(grant.until).toLocaleTimeString():''):grantReason()==='changed'&&change?changeLabels[change]+'，请同步后重新授权':reasons[grantReason()];
- const capabilities=()=>({scheduler:true,extractContinuity:1,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()&&scenePermit.until>Date.now()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:usable()&&Number.isFinite(grant.until)?grant.until:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
+ const capabilities=()=>({scheduler:true,extractContinuity:1,managedExtraction:1,
+   extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
+   extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
+   extractGrantUntil:canExtract()&&Number.isFinite(extract.until)?extract.until:null,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()&&scenePermit.until>Date.now()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:usable()&&Number.isFinite(grant.until)?grant.until:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
  const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null},name:'调用调度',render({content,$,click,feedback,refreshSignals}){
    const stats=pool.stats();
    content.innerHTML=`<section class="dispatch">
    <h2 id="remote-grant-heading" tabindex="-1">授权与模型</h2>
    <div class="dispatch-modes" role="group" aria-label="授权方式">
-   <button type="button" id="mode-card" aria-pressed="true" aria-controls="dispatch-card">卡侧指导</button>
+   <button type="button" id="mode-card" aria-pressed="true" aria-controls="dispatch-card">卡侧调用</button>
    <button type="button" id="mode-scene" aria-pressed="false" aria-controls="dispatch-scene">原幕演绎</button>
    <button type="button" id="mode-canon" aria-pressed="false" aria-controls="dispatch-canon">本局替代</button>
    </div>
@@ -172,13 +235,20 @@ export function createDispatch(ledger,get){
    </div>
    <section id="dispatch-card">
    <div class="dispatch-fields">
-   <label>用途<select id="remote-purpose"><option value="guidance">表演指导</option><option value="summary">纪要</option><option value="action">行动建议</option></select></label>
+   <label>用途<select id="remote-purpose"><option value="guidance">表演指导</option><option value="extract">事实提炼</option><option value="summary">纪要</option><option value="action">行动建议</option></select></label>
    <label>许可范围<select id="remote-duration">${Object.entries(labels).map(([v,t])=>`<option value="${v}">${v==='binding'?'仅当前绑定':v==='session'?'本页会话':t}</option>`).join('')}</select></label></div>
    <p id="duration-help"></p>
-   <label class="dispatch-check"><input type="checkbox" id="remote-context">额外发送卡侧公开场景摘要（仅表演指导，最多 300 字，需本轮归属核验）</label>
+   <div id="extract-help" hidden>
+   <p>提炼会发送卡侧任务说明、选中的输入和完整回复。仅对可信角色卡授权。与表演指导分开授权，共用调用额度。跨楼请选连续许可。</p>
+   <label class="dispatch-check"><input type="checkbox" id="extract-context">额外发送卡侧前情与已办摘要（最多 3000 字）</label>
+   </div>
+   <label class="dispatch-check" id="guidance-help"><input type="checkbox" id="remote-context">额外发送卡侧公开场景摘要（仅表演指导，最多 300 字，需本轮归属核验）</label>
    <label class="dispatch-check"><input type="checkbox" id="remote-on">我同意向上述接口发送所选用途的卡侧资料</label>
-   <div class="dispatch-actions"><button class="primary" id="remote-grant">授予卡侧许可</button><button id="remote-revoke">撤销</button></div>
+   <div class="dispatch-actions"><button class="primary" id="remote-grant">授予所选用途许可</button></div>
+   <div class="dispatch-actions"><strong>指导 / 纪要 / 行动</strong><button id="remote-revoke">撤销当前许可</button></div>
    <div id="remote-state" class="note" role="status"></div>
+   <div class="dispatch-actions"><strong>事实提炼</strong><button id="extract-revoke">撤销提炼许可</button></div>
+   <div id="extract-state" class="note" role="status"></div>
    </section>
    <section id="dispatch-scene" hidden>
    <p>需在 LC 启用第三方处理器「LC Plus · 原幕演绎」并允许省略。许可限当前聊天，最长五分钟。收到有效指导才申请省略。</p>
@@ -204,7 +274,7 @@ export function createDispatch(ledger,get){
    const modes=['card','scene','canon'];
    function clearInputs(){
      $('remote-key').value='';
-     for(const id of ['remote-context','remote-on','scene-consent','canon-consent']){
+     for(const id of ['remote-context','extract-context','remote-on','scene-consent','canon-consent']){
        const input=$(id);
        if(input)input.checked=false;
      }
@@ -228,8 +298,11 @@ export function createDispatch(ledger,get){
    $('remote-url').oninput=clearInputs;
    $('remote-model').oninput=resetConsent;
    $('remote-context').onchange=resetConsent;
+   if($('extract-context'))$('extract-context').onchange=resetConsent;
    $('remote-purpose').onchange=()=>{
-     resetConsent();
+     clearInputs();
+     if($('extract-help'))$('extract-help').hidden=$('remote-purpose').value!=='extract';
+     if($('guidance-help'))$('guidance-help').hidden=$('remote-purpose').value!=='guidance';
      $('remote-context').disabled=$('remote-purpose').value!=='guidance';
      if($('remote-context').disabled)$('remote-context').checked=false;
    };
@@ -291,10 +364,11 @@ export function createDispatch(ledger,get){
    }
    const refresh=renderState=()=>{
      const el=$('remote-state');if(!el)return;
+     if($('extract-state'))$('extract-state').textContent=extractMessage();
      el.textContent=grantMessage()+(usable()?'\n已授权站点 · '+new URL(grant.url).origin+'（修改表单不会变更许可）':'');
      refreshSignals?.();
      const summary=$('grant-summary');
-     if(summary)summary.textContent=grantMessage();
+     if(summary)summary.textContent=grantMessage()+' · 提炼 '+extractMessage();
      if($('scene-state')){
        const r=window.LCPlus?.sceneReceipt?.();
        $('scene-state').textContent=(scenePermit?'已授权一次 · '+scenePermit.model+' · '+new URL(scenePermit.url).origin:'未授权')+
@@ -306,6 +380,7 @@ export function createDispatch(ledger,get){
    refresh();
    if($('call-stats-refresh'))click('call-stats-refresh',refreshStats);
    click('pool-save',()=>{pool.configure({rpm:+$('rpm').value,concurrency:+$('concurrent').value,tpm:+$('tpm').value});feedback('限额已更新')});
+   click('extract-revoke',()=>{revokeExtraction();refresh()});
    click('remote-revoke',()=>{revokeGrant();refresh()});
    if($('canon-grant'))click('canon-grant',()=>{
      check(target()&&window.LCPlus?.capabilities().sceneOmission,'当前聊天或 LC 接口不可用');
@@ -331,18 +406,26 @@ export function createDispatch(ledger,get){
      check(enabled&&ledger.state().status==='ready','当前没有有效卡侧绑定，或模块已停用');
      check($('remote-on').checked,'请先核对外发范围');
      const url=modelEndpoint($('remote-url').value),purpose=$('remote-purpose').value;
-     check(Object.hasOwn(instructions,purpose),'用途无效');
+     check(purpose==='extract'||Object.hasOwn(instructions,purpose),'用途无效');
      const model=clean($('remote-model').value,120);
      const duration=$('remote-duration').value,chat=duration!=='binding',scope=ledger.state().scope;
      check(Object.hasOwn(durations,duration),'许可范围无效');
      check(target()&&scope,'缺少可信聊天身份');
+     if(purpose==='extract'){
+       check(head&&!next&&ledger.matches(head.scope)&&head.chat===target(),'请先同步当前聊天的完整快照');
+       clearExtract('revoked');
+       extract={id:crypto.randomUUID(),scope,chat,duration,model,url:url.href,key:$('remote-key').value,
+         target:target(),until:Date.now()+durations[duration],viewKey:ledger.viewKey(),context:!!$('extract-context')?.checked};
+       if(Number.isFinite(durations[duration]))extractTimer=setTimeout(()=>clearExtract('expired'),durations[duration]);
+       clearInputs();refresh();return;
+     }
      revokeGrant();grant={id:crypto.randomUUID(),context:purpose==='guidance'&&$('remote-context').checked,purpose,url:url.href,model,key:$('remote-key').value,chat,duration,scope,viewKey:chat?ledger.viewKey():null,target:target(),active:true,until:Date.now()+durations[duration]};
      if(Number.isFinite(durations[duration]))expiry=setTimeout(()=>clearGrant('expired'),durations[duration]);
      $('remote-key').value='';$('remote-on').checked=false;$('remote-context').checked=false;refresh();
    });
  }};
  return {plugin,capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){revokeScene();clearGrant('disabled')}},
-   api:{submit,reserve(j){
+   api:{submit,submitExtraction,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);
      if(j.followPath===true){

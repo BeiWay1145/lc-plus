@@ -68,7 +68,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  }
  function configure(next){
    const limits=[next.rpm??rpm,next.concurrency??concurrency,next.tpm??tpm];
-   if(!limits.every(Number.isSafeInteger)||limits[0]<1||limits[1]<1||limits[2]<0)throw Error('额度参数无效');
+   if(!limits.every(Number.isSafeInteger)||limits[0]<1||limits[1]<1||limits[2]<0)throw Error('棰濆害鍙傛暟鏃犳晥');
    [rpm,concurrency,tpm]=limits;
    queueMicrotask(pump);
  }
@@ -91,7 +91,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  function detach(x){
    // Keep only accounting metadata, never the source path, payload or controller.
    const {id,receipt,cost}=x,remaining=x.job.deadlineMs-Date.now();
-   const record={receipt,cost,reserve:true};
+   const record={receipt,cost,reserve:x.reserve};
    if(remaining>0){
      active.set(id,{id,finished:true});
      record.timer=setTimeout(()=>release(id),Math.min(2147483647,remaining));
@@ -119,6 +119,8 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(!x.sent&&x.cost)usage.splice(usage.indexOf(x.cost),1);
    following.delete(x.id);
    if(x.pending)value=x.pending;
+   x.pending=null;
+   if(x.follow)x.input=null;
    const r=x.receipt,counts=totals[r.kind];
    if(x.sent)account(x,value);
    if(x.follow&&x.sent&&!x.networkDone)detach(x);
@@ -129,7 +131,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    counts.settled++;counts.terminal[status]++;
    history.set(x.id,meta);
    if(history.size>256)history.delete(history.keys().next().value);
-   const out={...structuredClone(meta),...(value.text!==undefined?{text:value.text}:{})};
+   const out={...structuredClone(meta),...(status==='success'&&value.data!==undefined?{data:value.data}:value.text!==undefined?{text:value.text}:{})};
    x.settle(out);
    x.resolve(out);queueMicrotask(pump);
    return out;
@@ -139,15 +141,33 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      const value=await run(x.job,x.input,x.control.signal,()=>{
        if(!x.finished)markStarted(x,true);
      });
-     if(x.finished)return;
+     if(x.finished){
+       if(x.follow)lateReport(x.id,'finished',{...value?.usage,finish_reason:value?.finish_reason});
+       return;
+     }
+     x.networkDone=true;
      const detail={usage:value?.usage,finish_reason:value?.finish_reason};
-     if(!valid(x.job))return done(x,'stale',detail);
+     if(!x.paused&&!valid(x.job))return done(x,'stale',detail);
+     if(x.follow){
+       if(Date.now()>=x.job.deadlineMs)return done(x,'timeout',detail);
+       if(!value?.data)return done(x,'failed',detail);
+       const output={...detail,data:value.data};
+       if(x.paused){
+         x.pending=output;x.ticket.status='pending';release(x.id);return;
+       }
+       return done(x,'success',output);
+     }
      if(Date.now()>=x.job.deadlineMs)return done(x,'timeout',detail);
      const text=value?.text?.trim();
      if(value?.finish_reason&&value.finish_reason!=='stop')return done(x,'failed',detail);
      done(x,!text||text==='NONE'?'no_change':'success',{...detail,text:text==='NONE'?'':text});
    }catch(e){
-     if(x.finished)return;
+     if(x.finished){
+       if(x.follow)lateReport(x.id,e?.status===429?'rate_limited':'failed',
+         {httpStatus:e?.status,retryAfterMs:e?.retryAfterMs,retryAfterSource:e?.retryAfterSource,usage:e?.usage});
+       return;
+     }
+     x.networkDone=true;
      if(e?.status===429){
        limited(x,e.retryAfterMs,e.usage,e.retryAfterSource);
      }else done(x,'failed',{usage:e?.usage,finish_reason:e?.finish_reason});
@@ -175,7 +195,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      Object.assign(x.receipt,{stage:'reserved',status:'reserved',reserved:true});
      totals[x.receipt.kind].reserved++;
      if(x.reserve)x.resolve({status:'reserved',id:x.id,expiresAt:j.deadlineMs});
-     else{markSent(x,false);send(x)}
+     else{markSent(x,false);if(x.follow)following.set(x.id,x);send(x)}
    }
  }
  function enqueue(j,input,reserve){
@@ -184,14 +204,15 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(!j.idempotencyKey||!Number.isFinite(j.deadlineMs)||!Number.isFinite(j.priority)||
      ![j.estimatedInputTokens,j.expectedOutputTokens].every(v=>Number.isSafeInteger(v)&&v>=0))return blocked('invalid');
    if(j.deadlineMs<=Date.now())return blocked('timeout');
-   const follow=reserve&&j.followPath===true&&j.kind==='extract'&&j.purpose==='extract';
-   const key=JSON.stringify([follow?'extract-path':j.scope,j.task,j.purpose,j.idempotencyKey,reserve]),prev=recent.get(key);
+   const follow=j.followPath===true&&j.kind==='extract'&&j.purpose==='extract';
+   const key=JSON.stringify([follow?'extract-path':j.scope,j.task,j.purpose,j.idempotencyKey,follow?null:reserve]),prev=recent.get(key);
+   if(follow&&prev&&prev.reserve!==reserve&&(!prev.finished||prev.job.deadlineMs>Date.now()))return blocked('conflict');
    if(follow&&prev?.sent&&(!prev.finished||prev.job.deadlineMs>Date.now()))return blocked('conflict');
    if(prev&&(!prev.finished||prev.job.deadlineMs>Date.now()))return prev.input===input&&!(reserve&&prev.finished)?prev.ticket:blocked('conflict');
    const id=crypto.randomUUID(),control=new AbortController(),tokens=j.estimatedInputTokens+j.expectedOutputTokens;
    if(tpm&&tokens>tpm)return blocked('rate_limited');
    const job={...j,scope:structuredClone(j.scope)};
-   const kind=reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
+   const kind=follow?'extract':reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
    const receipt={id,kind,stage:'queued',status:'queued',reserved:false,sent:false,started:false,
      finishReason:null,usage:null,missingUsage:[...tokenFields],createdAt:Date.now(),endedAt:null,adopted:null};
    receipts.set(id,receipt);
@@ -209,7 +230,10 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  }
  function report(id,phase,actual){
    const x=active.get(id);
-   if(!x?.reserve||x.finished)return lateReport(id,phase,actual);
+   if(!x?.reserve||x.finished){
+     if(late.get(id)?.reserve===false)return {status:'stale'};
+     return lateReport(id,phase,actual);
+   }
    if(Date.now()>=x.job.deadlineMs||(!x.paused&&!valid(x.job))){
      const end=done(x,Date.now()>=x.job.deadlineMs?'timeout':'stale');
      return x.follow&&x.sent?lateReport(id,phase,actual):end;
@@ -234,6 +258,12 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    }
    return {status:'invalid'};
  }
+ function revoke(id){
+   for(const x of new Set([...active.values(),...following.values(),...queue])){
+     if(!x.finished&&x.job.grantId===id)done(x,'stale');
+   }
+   for(const [k,x] of recent)if(x.job.grantId===id&&(!x.follow||!x.sent))recent.delete(k);
+ }
  function invalidate(mode){
    for(const x of new Set([...active.values(),...following.values(),...queue])){
      if(x.finished)continue;
@@ -249,10 +279,10 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      x.job.scope=structuredClone(scope);x.paused=false;
      if(Date.now()>=x.job.deadlineMs)done(x,'timeout');
      else if(!valid(x.job))done(x,'stale');
-     else if(x.pending)done(x,'finished');
+     else if(x.pending)done(x,x.reserve?'finished':'success');
    }
  }
- return {submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,resume,configure,
+ return {submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,resume,configure,revoke,
    callReceipts,callStats:()=>structuredClone(totals),
    stats:()=>({rpm,tpm,concurrency,active:active.size,queued:queue.filter(x=>!x.finished).length,cooldown,retryAfterSource:cooldown>Date.now()?retryAfterSource:null})};
 }

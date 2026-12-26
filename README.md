@@ -2,7 +2,7 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.23.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.23.1 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
@@ -10,9 +10,45 @@
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
 
-## v0.23.0 · 跨楼异步提炼
+## v0.23.1 · 独立授权与托管提炼
 
-卡侧发出一次提炼请求后，玩家可以继续下一楼。LCP 在新快照里核对原来的提交路径，区分“结果能否使用”和“网络调用是否已经结束”。本版只提供外部请求调度，模型授权、HTTP、事实校验与存档提交仍由调用方负责。
+进入「本局档案 → 设置 → 授权与模型 → 卡侧调用」，分别选择「表演指导」和「事实提炼」，为每个用途填写接口、模型、临时密钥和期限，再授予许可。两项可同时生效、分别撤销，共用并发、请求和词元额度及 429 冷却。需要正常跨楼时请选择连续许可。刷新后需要重新授权。
+
+提炼会把卡侧提供的任务说明、选中输入和完整回复发送到指定服务。额外前情默认关闭。只对可信角色卡和服务授权。保存模型配置不会保存密钥。撤销会停止等待或尝试中止在途请求，已经发送的内容无法收回。
+
+### 卡侧调用示例
+
+先绑定当前聊天并同步完整快照。以下示例在卡侧异步函数内执行，`sourceKey` 由卡侧按来源与修订稳定生成，`scope` 为已同步的身份。
+
+```js
+const api = window.LCPlus;
+const caps = api?.capabilities?.();
+if (caps?.managedExtraction !== 1 || !caps.extractGrantId) return;
+const ticket = api.submitExtraction({
+  scope, poolId: 'default', grantId: caps.extractGrantId,
+  task: 'turn-extract-v1', idempotencyKey: sourceKey,
+  deadlineMs: Date.now() + 30000, priority: 30,
+  estimatedInputTokens: 1500, expectedOutputTokens: 512
+}, {
+  instruction: '只提取明确发生的场景变化，返回含 changes 数组的对象。无变化可返回 {}。',
+  input: selectedInput, reply: selectedReply
+});
+const result = await ticket.result;
+if (result.status === 'success') {
+  // 由卡侧复核 data 的业务结构、来源修订和去重条件，再决定是否提交。
+  return result.data;
+}
+```
+
+- 托管任务只调用一次 `submitExtraction`，无需再预约、发 HTTP 或回报。也可沿用下节外部预约路径，同一任务只选一种。卡侧继续负责保存待办、核验来源并提交事实。
+- 托管提炼只接受正常结束的 JSON 对象，空对象有效。截断、缺少 stop、非法 JSON 和数组均不采纳。结果在重新同步期间到达会等待路径核验。失败不自动重试或换用指导许可。
+- 提炼使用 `extractGrantId`、`extractContextGranted` 和 `revokeExtraction()`。指导沿用 `grantId`、`prepare` 和 `revokeGrant()`。原有纪要和行动建议仍与卡侧指导共用旧许可位。LC 原幕演绎的单次许可保持独立。
+
+[授权及托管实现](dispatch.mjs) · [调度池](pool.mjs) · [托管提炼测试](tests/managed-extraction.test.mjs)
+
+## v0.23.0 · 外部预约与跨楼提炼
+
+卡侧发出一次提炼请求后，玩家可以继续下一楼。LCP 在新快照里核对原来的提交路径，区分“结果能否使用”和“网络调用是否已经结束”。使用外部预约路径时，LCP 只提供请求调度，模型授权、HTTP、事实校验与存档提交仍由调用方负责。
 
 - 先检测 `window.LCPlus.capabilities().extractContinuity === 1`。调用 `reserve` 时显式给出 `kind: 'extract', purpose: 'extract', followPath: true`，同时沿用 default 池、当前 scope、稳定幂等键、优先级、绝对截止时间和词元估算。旧调用默认不续接。
 - 仅已确认发送的票据可以续接。每次同步要保留完整旧路径，并验证同一头部或直接下一楼。排队和占额未发的票据会失效。重抽、分叉、编辑和权限变化会使旧结果失效。
@@ -34,7 +70,7 @@
 在仓库根目录运行以下命令即可复测评分和提炼调度逻辑，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。

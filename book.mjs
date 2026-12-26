@@ -81,10 +81,10 @@ export function mountBook(get,version,plugins=[]){
        const grant=$('signal-grant'),card=$('signal-card');
        if(!grant||!card||!d.open)return;
        const live=api.capabilities(),effective=api.effectiveSettings(),remote=effective.remote;
-       if($('grant-summary'))$('grant-summary').textContent=live.grantMessage;
+       if($('grant-summary'))$('grant-summary').textContent=live.grantMessage+' · 提炼 '+live.extractGrantMessage;
        if($('signal-emergency'))$('signal-emergency').hidden=!effective.emergency;
-       grant.textContent=!remote?'已禁止':live.grantId?'已授权':'未授权';
-       grant.classList.toggle('live',!!(remote&&live.grantId));
+       grant.textContent=!remote?'已禁止':live.extractGrantId?(live.grantId?'双许可':'仅提炼'):live.grantId?'已授权':'未授权';
+       grant.classList.toggle('live',!!(remote&&(live.grantId||live.extractGrantId)));
        card.textContent=live.cardHere?'已同步':'未同步';
        card.classList.toggle('live',live.cardHere);
      };
