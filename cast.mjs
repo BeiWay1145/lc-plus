@@ -8,7 +8,7 @@ import {instruction,parseAdvice} from './acting.mjs';
 export function createCast(guidance){
  let pending;
  function cancel(){pending?.abort();pending=null}
- return {name:'多人同场',cancel,leave:cancel,async render({db,b,c,src,content,$,click,valid,raw}){
+ return {name:'多人同场',cancel,leave:cancel,async render({manualModel,db,b,c,src,content,$,click,valid,raw}){
    const people=profilesFor(db,b),notes=await activeNotes(b,c);
    if(!valid()||!content.isConnected)return;
    content.innerHTML=`<h2>本轮出场人物</h2>
@@ -16,8 +16,6 @@ export function createCast(guidance){
    <div class="row">${people.map((p,i)=>`<label><input type="checkbox" id="cast${i}"> ${html(p.name)} · ${html(p.id)}</label>`).join('')||'请先建立人物生境'}</div>
    <div class="row"><label class="grow">话题（留空从已选回复匹配）<input id="cast-topic" maxlength="120"></label><button id="cast-preview">逐人核对</button></div>
    <div id="views"></div>
-   <label>独立模型地址 · 完整 Chat Completions URL<input id="cast-url"></label>
-   <div class="row"><label>模型<input id="cast-model"></label><label>临时密钥<input id="cast-key" type="password" autocomplete="off"></label></div>
    <div class="row"><button id="cast-call">依次发送各自资料</button><button id="cast-stop">取消</button></div>
    <h2>共同正文的公开指导</h2><p>正文模型能看到所有已确认的表演提示及原聊天历史。请勿加入真正需要保密的内容。</p>
    <div id="cast-result" class="note"></div><div id="cast-status" role="status">未启用</div>
@@ -50,8 +48,8 @@ export function createCast(guidance){
      check(current()&&rows.some(x=>x.m&&!x.m.locked),'请先预览可用资料');
      if(pending)return;
      const ctrl=pending=new AbortController();
-     const endpoint=$('cast-url').value,model=$('cast-model').value,key=$('cast-key').value;
-     $('cast-key').value='';guidance.clear();show([]);
+     const {endpoint,model,key}=manualModel();
+     guidance.clear();show([]);
      const out=[];let failed=0;
      try{
        for(const [i,{person,m}] of rows.entries()){

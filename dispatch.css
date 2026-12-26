@@ -8,7 +8,6 @@
     margin: 0;
 }
 
-#lcp-book .dispatch-modes,
 #lcp-book .dispatch-actions {
     display: flex;
     flex-wrap: wrap;
@@ -16,18 +15,6 @@
     gap: 6px;
 }
 
-#lcp-book .dispatch-modes button {
-    flex: 1 1 auto;
-}
-
-#lcp-book .dispatch-modes [aria-pressed="true"] {
-    border-color: var(--accent, var(--seal));
-    box-shadow: inset 0 -2px var(--accent, var(--seal));
-    font-weight: 700;
-}
-
-#lcp-book .dispatch section,
-#lcp-book .dispatch #dispatch-model,
 #lcp-book .dispatch details[open] {
     display: grid;
     gap: 8px;
@@ -99,3 +86,6 @@
         grid-column: auto;
     }
 }
+
+#lcp-book #model-options {width:100%;min-width:0;max-width:100%}
+#lcp-book #model-status {overflow-wrap:anywhere;color:var(--quiet)}

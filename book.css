@@ -26,8 +26,8 @@
 #lcp-book :is(button,summary):hover{color:var(--accent);border-color:var(--accent)}
 #lcp-book :is(button,summary,input,textarea,select):focus-visible{outline:2px solid var(--green);outline-offset:1px}
 #lcp-book button:disabled{cursor:default;opacity:.58}
-#lcp-book :is(button.primary,#remote-grant,#scene-grant,#canon-grant){color:white;background:var(--seal);border-color:var(--seal)}
-#lcp-book :is(button.primary,#remote-grant,#scene-grant,#canon-grant):hover{filter:brightness(1.12)}
+#lcp-book :is(button.primary){color:white;background:var(--seal);border-color:var(--seal)}
+#lcp-book :is(button.primary):hover{filter:brightness(1.12)}
 #lcp-book label{display:block;min-width:0;margin:12px 0;font-size:14px;color:inherit}
 #lcp-book label :is(input:not([type=checkbox]),select,textarea){display:block;margin-top:5px;width:100%}
 #lcp-book input[type=checkbox]{appearance:auto;accent-color:var(--green);vertical-align:middle;width:18px;height:18px;margin-right:6px}
@@ -108,7 +108,6 @@
 #lcp-book #manual-status h2{margin-bottom:2px}
 #lcp-book #journal-status{color:var(--green);font-size:15px}
 #lcp-book .dispatch details{margin:0}
-#lcp-book .dispatch-modes button[aria-pressed=true]{color:var(--accent);background:var(--wash)}
 #lcp-book .dispatch .dispatch-check{align-items:flex-start;cursor:pointer}
 #lcp-book .dispatch-check input{margin:3px 0}
 #lcp-book :is(.warning,#bind-error,#feedback){color:var(--accent)}
@@ -152,12 +151,10 @@
  #lcp-book .link{min-height:40px}
  #lcp-book :is(input:not([type=checkbox]),select,textarea){font-size:16px}
  #lcp-book article button{min-height:40px;padding-inline:9px}
- #lcp-book .dispatch-modes button{flex:1;font-size:14px;padding-inline:2px}
  #lcp-book .dispatch{gap:9px}
  #lcp-book .dispatch-fields{grid-template-columns:minmax(0,1fr)}
  #lcp-book .dispatch-connection{grid-template-columns:repeat(2,minmax(0,1fr))}
  #lcp-book .dispatch-connection>label:first-child{grid-column:1/-1}
- #lcp-book #dispatch-card>.dispatch-fields{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
  #lcp-book .dispatch select{padding-inline:6px}
  #lcp-book .metrics small{font-size:12px}
  #lcp-book .metrics b{font-size:13px}

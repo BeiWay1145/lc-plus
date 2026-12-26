@@ -35,33 +35,15 @@ function setup(t) {
     };
   }
 
-  const controls = new Map();
-  const handlers = new Map();
-  function control(id) {
-    if (!controls.has(id)) controls.set(id, {});
-    return controls.get(id);
-  }
-  for (const id of ['remote-purpose', 'remote-duration', 'duration-help', 'remote-url', 'remote-model',
-    'remote-key', 'remote-on', 'remote-context', 'remote-state', 'extract-batch', 'extract-context']) control(id);
-  const content = { isConnected: true };
-  dispatch.plugin.render({
-    content, $: id => controls.get(id), click: (id, handler) => handlers.set(id, handler),
-    feedback: () => {},
-  });
-  function grant(purpose, fields = {}) {
-    for (const [id, value] of Object.entries({
-      'remote-purpose': { value: purpose }, 'remote-duration': { value: 'session' },
-      'remote-url': { value: 'https://fixture.invalid/v1/chat/completions' },
-      'remote-model': { value: 'fixture-model' }, 'remote-key': { value: 'fixture-key' },
-      'remote-on': { checked: true }, 'extract-context': { checked: false },
-      ...fields,
-    })) Object.assign(control(id), value);
-    click('remote-grant');
-  }
-  function click(id) {
-    const handler = handlers.get(id);
-    assert.equal(typeof handler, 'function', id);
-    return handler();
+  function grant(purpose, extractContext = false, remember = false) {
+    const caps = dispatch.capabilities();
+    dispatch.configure({
+      url: 'https://fixture.invalid/v1/chat/completions', model: 'fixture-model', key: 'fixture-key',
+      guidance: purpose === 'guidance' || Boolean(caps.grantId),
+      extract: purpose !== 'guidance' || Boolean(caps.extractGrantId),
+      batch: purpose === 'batch' || Boolean(caps.batchGrantId),
+      context: false, extractContext, remember,
+    });
   }
   function job(options = {}) {
     return {
@@ -98,9 +80,7 @@ async function prepare(t, { count = 3, panel = false, includeContext = false, au
     });
     path.push(commitId);
   }
-  const grantBatch = () => env.grant('extract', {
-    'extract-batch': { checked: true }, 'extract-context': { checked: includeContext },
-  });
+  const grantBatch = () => env.grant('batch', includeContext);
   function bind(nextPath = path, pendingTurns = sources, changes = {}) {
     const last = pendingTurns.find(source => source.commitId === nextPath.at(-1));
     return env.bind(nextPath, {
@@ -285,6 +265,7 @@ test('batch completion in bind gap waits for verified cross-floor projection', a
 test('rerolled batch is discarded and cannot resurrect after selecting the original candidate', async t => {
   const env = await prepare(t);
   const old = await env.submit();
+  const originalTicket = env.dispatch.capabilities().batchGrantId;
   const tail = env.sources.at(-1);
   const replacement = await append(env, 'rerolled', tail.parentCommitId);
   const rerolled = { ...replacement.source, messageId: tail.messageId, candidateId: 'second' };
@@ -293,10 +274,11 @@ test('rerolled batch is discarded and cannot resurrect after selecting the origi
   const rejected = await old.result;
   assert.equal(rejected.status, 'stale');
   assert.equal(rejected.data, undefined);
-  assert.equal(env.dispatch.capabilities().batchGrantId, null);
+  assert.ok(env.dispatch.capabilities().batchGrantId);
+  assert.notEqual(env.dispatch.capabilities().batchGrantId, originalTicket);
   respond(env.calls[0], { changes: [change] });
   await tick();
-  env.grantBatch();
+  const rerollTicket = env.dispatch.capabilities().batchGrantId;
   const next = await env.submit(3, { sources: newSources, idempotencyKey: 'rerolled-batch' },
     { turns: [...env.turns.slice(0, -1), replacement.turn] });
   await tick();
@@ -305,7 +287,8 @@ test('rerolled batch is discarded and cannot resurrect after selecting the origi
   respond(env.calls[1], { changes: [change] });
   assert.equal((await next.result).status, 'stale');
   assert.equal((await old.result).data, undefined);
-  assert.equal(env.dispatch.capabilities().batchGrantId, null);
+  assert.ok(env.dispatch.capabilities().batchGrantId);
+  assert.notEqual(env.dispatch.capabilities().batchGrantId, rerollTicket);
 });
 
 test('revoked batch late 429 updates cooldown without restoring its output', async t => {
@@ -389,6 +372,7 @@ test('batch blocks quiet generation and global disable before network dispatch',
 
 test('batch cannot settle against edited ancestors during bind gap', async t => {
   const env = await prepare(t);
+  const previous = env.dispatch.capabilities().batchGrantId;
   const ticket = await env.submit();
   const { source: d } = await append(env, 'turn-d');
   const editedSources = [{ ...env.sources[0], parentCommitId: 'edited-root' }, ...env.sources.slice(1), d];
@@ -402,7 +386,10 @@ test('batch cannot settle against edited ancestors during bind gap', async t => 
   assert.equal(result.data, undefined);
   assert.equal(result.sources, undefined);
   assert.equal(env.dispatch.capabilities().callStats.extract.tokenTotals.total_tokens, 17);
-  assert.equal(env.dispatch.capabilities().batchGrantId, null);
+  assert.ok(env.dispatch.capabilities().batchGrantId);
+  assert.notEqual(env.dispatch.capabilities().batchGrantId, previous);
+  assert.equal((await (await env.submit(3, { grantId: previous })).result).status, 'disabled');
+  assert.equal(env.calls.length, 1);
 });
 
 test('queued batch becomes stale without sending when a new floor binds', async t => {

@@ -158,7 +158,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    if(!preview&&!focus.length)return {...none('empty','no_match'),focus};
    const permit=grant,stamp=identity(get()),turn=JSON.stringify([s.epoch,s.commitId,q.generationId]);
    const allowed=()=>permit&&grant===permit&&permit.room===policy(s)&&permit.target===stamp&&
-     permit.until>Date.now()&&permit.left>0&&focus.every(x=>permit.focus.includes(x));
+     permit.left>0&&focus.every(x=>permit.focus.includes(x));
    if(inject&&(!allowed()||used.has(turn)))return none('disabled',used.has(turn)?'already_prepared':'permit_required');
 
    const ticket=inject?++seq:seq;
@@ -269,7 +269,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
        if(interrupted())return none(interrupted());
        if(guardFailure())return none('stale',guardFailure());
        if(stale()||!allowed())return none('stale');
-       guidance.approve(stamp,src.proof,openStore().raw,text,()=>ticket===seq&&ledger.matches(s)&&grant===permit&&permit.until>Date.now()&&effectiveSettings().guidance);
+       guidance.approve(stamp,src.proof,openStore().raw,text,()=>ticket===seq&&ledger.matches(s)&&grant===permit&&effectiveSettings().guidance);
        used.add(turn);permit.left--;
      }catch{return none('unavailable')}
    }
@@ -318,18 +318,18 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    <div class="row">${Object.entries(modules).map(([k,v])=>`<label>${v}<select id="mod-${k}"><option value="inherit">继承</option><option value="on">开</option><option value="off">关</option></select></label>`).join('')}</div>
    <label><input type="checkbox" id="forbid">本层禁止所有 LCP 外发</label>
    <label><input type="checkbox" id="emergency">全局紧急停用注入、召回与外发</label>
-   <button id="save-modules">保存并撤回旧许可</button>
-   <h2>人物评分预览 · 本地模拟</h2>
+   <button id="save-modules">保存模块设置</button>
+   <details><summary>开发选项 · 人物评分预览</summary>
    <p>供卡侧联调，只比较已批准的摘要，不外发、不改变正文。两个开关立即生效，切换快照或保存模块设置后重新授权。</p>
    <label><input type="checkbox" id="rank-enable">允许当前快照预览评分</label>
    <label><input type="checkbox" id="rank-provider">允许模拟评分器处理候选</label>
-   <div class="note" id="rank-stats"></div>
-   <h2>公开纪要 · 限轮指导</h2><p>卡侧须在生成前调用 prepare。只允许当前分支和权限版本，最长半小时。独立外发另需在「授权与模型」中许可。</p>
+   <div class="note" id="rank-stats"></div></details>
+   <h2>公开纪要 · 限轮指导</h2><p>卡侧须在生成前调用 prepare。只允许当前分支和权限版本，仅控制写入正文的轮数。模型连接统一在「模型设置」中管理。</p>
    <label>焦点人物 ID（逗号分隔；player 表示公开全局）<input id="allow-focus" value="player"></label>
    <label>最多轮数<select id="allow-turns"><option>1</option><option>3</option><option>5</option></select></label>
-   <button id="grant-turns">授予指导许可</button> <button id="stop-turns">撤销</button><div id="permit" class="note"></div>`;
+   <button id="grant-turns">开启限轮注入</button> <button id="stop-turns">撤销</button><div id="permit" class="note"></div>`;
    ranking.mount($,feedback);
-   const show=()=>$('permit').textContent=grant?'剩余 '+grant.left+' 轮 · '+grant.focus.join('、'):'无指导许可';
+   const show=()=>$('permit').textContent=grant?'剩余 '+grant.left+' 轮 · '+grant.focus.join('、'):'未开启限轮注入';
    function fill(){
      const d=read(),layer=d[keys()[+$('level').value]]||{};
      for(const k in modules)$('mod-'+k).value=layer[k]||'inherit';
@@ -341,12 +341,12 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
      d[key]={forbid:$('forbid').checked};
      for(const k in modules)d[key][k]=$('mod-'+k).value;
      (d.global??={}).emergency=$('emergency').checked;
-     localStorage.setItem(settingsKey,JSON.stringify(d));changed();show();refreshSignals?.();feedback('模块设置已保存');
+     localStorage.setItem(settingsKey,JSON.stringify(d));changed();dispatch.activate?.();show();refreshSignals?.();feedback('模块设置已保存');
    });
    click('grant-turns',()=>{
      const {scope,status}=ledger.state(),focus=$('allow-focus').value.split(/[,，]/).map(x=>clean(x.trim(),80));
      check(status==='ready'&&effectiveSettings().guidance&&effectiveSettings().recall&&focus.length<=4,'请先绑定有效快照并开启指导与召回');
-     revokeTurns();grant={room:policy(scope),target:identity(get()),focus,left:+$('allow-turns').value,until:Date.now()+1800000};show();
+     revokeTurns();grant={room:policy(scope),target:identity(get()),focus,left:+$('allow-turns').value};show();
    });
    click('stop-turns',()=>{revokeTurns();show()});
  }};

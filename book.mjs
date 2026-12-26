@@ -5,7 +5,7 @@ export const html=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;'
 export function download(name,obj){
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
-export function mountBook(get,version,plugins=[]){
+export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
  const themeKey='lcplus.book.theme';
  const pageKey='lcplus.book.page';
  let theme,lastPage=-1;
@@ -57,7 +57,7 @@ export function mountBook(get,version,plugins=[]){
      let world=caps.cardHere&&state?.status==='ready'?state.scope.worldId:'';
      const cardText=world?'卡侧已接入 · '+world:'卡侧未同步';
      function unavailable(reason){
-       d.innerHTML='<header>本局档案<button id="close-book">关闭</button></header><main><aside><strong id="card-status">'+html(cardText)+'</strong><p id="manual-status">本机手工档案暂不可用</p><button id="bind" disabled>创建手工档案</button><p role="alert" id="bind-error">'+html(reason)+'</p><p>调用许可 · '+html(caps.grantMessage)+'</p></aside></main>';
+       d.innerHTML='<header>本局档案<button id="close-book">关闭</button></header><main><aside><strong id="card-status">'+html(cardText)+'</strong><p id="manual-status">本机手工档案暂不可用</p><button id="bind" disabled>创建手工档案</button><p role="alert" id="bind-error">'+html(reason)+'</p><p>模型调用 · '+html(caps.grantMessage)+'</p></aside></main>';
        $('close-book').onclick=()=>d.close();
      }
      if(!target)return unavailable('请先打开可识别的单人聊天');
@@ -72,7 +72,7 @@ export function mountBook(get,version,plugins=[]){
      state=api.state();caps=api.capabilities();
      world=caps.cardHere&&state.status==='ready'?state.scope.worldId:'';
      const settings=api.effectiveSettings(),r=caps.lastGuide;
-     const labels={invalid_section_policy:'人物分段范围或预算无效',target_mismatch:'本轮取材目标与外发用途不符',invalid:'请求参数无效',unavailable:'当前不可用',unsupported_generation:'本次生成不适用',preview_stale:'预览已失效',invalid_audience:'知情范围无效或未覆盖焦点人物',copy_risk:'建议重复素材',scripted_dialogue:'建议含预写对白',invalid_context:'公开摘要为空或超过 300 字',context_permit_required:'公开摘要缺少许可或请求归属',full_scene_removed:'已停用原幕联合指导',prompt_ambiguous:'并发中无法确认请求归属',prompt_stale:'请求已失效',no_match:'没有相关资料',permit_required:'缺少许可',invalid_format:'回复格式不符合要求',too_long:'回复过长',overlap:'事实已提供',budget:'超出预算',no_change:'模型判断无变化',quiet:'静默请求，已跳过',cancelled:'已取消',timeout:'已超时',stale:'来源已变更',failed:'模型调用失败',rate_limited:'请求限流',remote_disabled:'已禁止外发',disabled:'模块未启用',already_prepared:'已准备本轮指导'};
+     const labels={invalid_section_policy:'人物分段范围或预算无效',target_mismatch:'本轮取材目标与外发用途不符',invalid:'请求参数无效',unavailable:'当前不可用',unsupported_generation:'本次生成不适用',preview_stale:'预览已失效',invalid_audience:'知情范围无效或未覆盖焦点人物',copy_risk:'建议重复素材',scripted_dialogue:'建议含预写对白',invalid_context:'公开摘要为空或超过 300 字',context_permit_required:'公开摘要未启用或请求归属',full_scene_removed:'已停用原幕联合指导',prompt_ambiguous:'并发中无法确认请求归属',prompt_stale:'请求已失效',no_match:'没有相关资料',permit_required:'未启用',invalid_format:'回复格式不符合要求',too_long:'回复过长',overlap:'事实已提供',budget:'超出预算',no_change:'模型判断无变化',quiet:'静默请求，已跳过',cancelled:'已取消',timeout:'已超时',stale:'来源已变更',failed:'模型调用失败',rate_limited:'请求限流',remote_disabled:'已禁止外发',disabled:'模块未启用',already_prepared:'已准备本轮指导'};
      const guideStatus=r?[{remote:'远程指导',local:'本地取材',local_fallback:'退回本地'}[r.mode],labels[r.reason]||(r.reason==='matched'?'已准备':r.reason),r.factsSkipped?'预算或数量限制，跳过 '+r.factsSkipped+' 条约定':''].filter(Boolean).join(' · ')||'已完成准备':'本聊天暂无取材记录';
      d.innerHTML=shell({html,index:page,src,c,world,b,caps,settings});
      d.dataset.page=String(page);
@@ -83,12 +83,12 @@ export function mountBook(get,version,plugins=[]){
        const live=api.capabilities(),effective=api.effectiveSettings(),remote=effective.remote;
        if($('grant-summary'))$('grant-summary').textContent=live.grantMessage+' · 提炼 '+live.extractGrantMessage;
        if($('signal-emergency'))$('signal-emergency').hidden=!effective.emergency;
-       grant.textContent=!remote?'已禁止':live.extractGrantId?(live.grantId?'双许可':'仅提炼'):live.grantId?'已授权':'未授权';
+       grant.textContent=!remote?'已禁止':live.extractGrantId?(live.grantId?'指导与提炼':'仅提炼'):live.grantId?'已启用':'未启用';
        grant.classList.toggle('live',!!(remote&&(live.grantId||live.extractGrantId)));
        card.textContent=live.cardHere?'已同步':'未同步';
        card.classList.toggle('live',live.cardHere);
      };
-     // Keep the rail current on expiry/revocation even outside the grant page.
+     // Keep the rail current on configuration changes even outside the grant page.
      // Drop the old public view immediately if its card binding was invalidated.
      plugins.forEach(p=>p.watch?.(()=>{
        if(!d.open||run!==serial)return;
@@ -102,6 +102,7 @@ export function mountBook(get,version,plugins=[]){
        btn.onclick=guard(()=>go(Number(btn.dataset.page)));
      });
      wire(d);
+     if(openStudio)click('open-studio',openStudio);
      $('chat-name').onclick=()=>{
        const button=$('chat-name');
        button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true'));
@@ -132,7 +133,7 @@ export function mountBook(get,version,plugins=[]){
        if((!b&&!plugin.standalone)||(page===7&&(!world||!settings.recall))){
          content.innerHTML=onboarding(page,world,settings);wire(content);return;
        }
-       await plugin.render({refreshSignals,raw,db,b,c,active,src,content,$,click,guard,save,render,feedback,valid});
+       await plugin.render({manualModel,refreshSignals,raw,db,b,c,active,src,content,$,click,guard,save,render,feedback,valid});
        return;
      }
      content.innerHTML=manual({html,b,world})+'<div id="manual-editor"></div>';

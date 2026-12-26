@@ -49,7 +49,7 @@ export async function acceptProposal(b,c,people,proposal,actorId,proof,extra={})
 export function createProposals(){
  let pending;
  function cancel(){pending?.abort();pending=null}
- return {name:'成长提案',leave:cancel,cancel,async render({db,b,c,src,content,$,click,valid,raw,active,save,feedback}){
+ return {name:'成长提案',leave:cancel,cancel,async render({manualModel,db,b,c,src,content,$,click,valid,raw,active,save,feedback}){
    const people=profilesFor(db,b),notes=await activeNotes(b,c);
    if(!valid()||!content.isConnected)return;
    const reply=c.chat[src.floor].mes;
@@ -57,9 +57,7 @@ export function createProposals(){
    <p>自动匹配正文中唯一署名的人物。多人同场时请指定观察者。只分析此人对玩家的公开经历。</p>
    <label>人物<select id="auto-person"><option value="">自动识别</option>${people.map(p=>`<option value="${html(p.id)}">${html(p.name)}</option>`).join('')}</select></label>
    <div id="auto-input" class="note"></div><small id="auto-refs"></small>
-   <p>请先确认上方节选可公开。仅点击分析时发送取材和固定提取要求。密钥不会保存。</p>
-   <label>完整 Chat Completions 地址<input id="auto-url" placeholder="https://…/v1/chat/completions"></label>
-   <div class="row"><label>模型<input id="auto-model"></label><label>密钥（可空）<input type="password" autocomplete="off" id="auto-key"></label></div>
+   <p>请先确认上方节选可公开。仅点击分析时发送取材和固定提取要求。使用统一模型设置。</p>
    <div class="row"><button class="primary" id="auto-call">分析已选回复</button><button id="auto-stop">取消</button></div>
    <h2>待审提案</h2><small>采纳将把原文摘录记入公开经历。关系、记忆及成长另存为公开亲历记录。请核对人物、原文和推断。</small>
    <div id="proposal-status" role="status"></div><div id="proposal-list"></div>`;
@@ -102,10 +100,10 @@ export function createProposals(){
      check(current()&&draft,'请重新核对来源');
      if(pending)return;
      const ctrl=pending=new AbortController(),timer=setTimeout(()=>ctrl.abort(),45000);
-     const key=$('auto-key').value;$('auto-key').value='';
+
      status('分析中…');
      try{
-       const value=await complete({endpoint:$('auto-url').value,model:$('auto-model').value,key,text:draft.text,signal:ctrl.signal},task,2048);
+       const value=await complete({...manualModel(),text:draft.text,signal:ctrl.signal},task,2048);
        const rows=parseProposals(value,draft.reply).map(p=>({...p,state:'pending'}));
        if(!current()||pending!==ctrl||ctrl.signal.aborted||(await anchor(c)).proof!==src.proof||pending!==ctrl)return;
        await save({...b,reviews:[...reviews.slice(-99),{proof:src.proof,actor:draft.person.id,version:draft.person.version,rows}]},'分析完成，尚未写入经历');

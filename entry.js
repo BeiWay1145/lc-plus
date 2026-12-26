@@ -1,11 +1,12 @@
 import {createSceneActing} from './scene-acting.mjs';
-import {createSceneSession,compileOwners} from './scene-v02.mjs';
+import {createSceneSession} from './scene-v02.mjs';
 import {mount,current} from './publication-ui.js';
 import {verifySave} from './save-check.mjs';
 import {createPromptGuard} from './prompt-guard.mjs';
 import {identity,storageKey} from './publication.mjs';
-import {mountTrack,tracking} from './continuity-ui.js';
-import {digest,trackKey} from './continuity.mjs';
+import * as host from '/script.js';
+import {modelSettingsKey} from './model-settings.mjs';
+
 import {mountBook} from './book.mjs';
 import {habitat} from './habitat.mjs';
 import {memory} from './memory.mjs';
@@ -18,11 +19,13 @@ import {createLedger} from './ledger.mjs';
 import {createDispatch} from './dispatch.mjs';
 import {createRuntime,settingsKey} from './runtime.mjs';
 let removeBook;
-const fixtures=window.__lcpFixtureRun===true;
-
-// This build is exclusively for the isolated synthetic cards.
-const get=()=>SillyTavern.getContext();
-const events=[], reports=[], requests=[];
+// 1.18 exports the generation check from script.js only. Never patch the host.
+function get(){
+ const ctx=SillyTavern.getContext();
+ if(typeof ctx.isGenerating==='function')return ctx;
+ return Object.create(ctx,{isGenerating:{value:()=>typeof host.isGenerating!=='function'||host.isGenerating()!==false}});
+}
+const reports=[];
 let generation=0,historyVersion=0;
 const prompts=createPromptGuard(()=>identity(get()));
 const guidance=createGuidance(get,()=>generation);
@@ -51,7 +54,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
  bind(s){
    const current=ledger.matches(s),r=runtime.api.bind(s);
    if(r.status==='bound'&&!current){cardTarget=identity(get());dispatch.onBind(s)}
-   if(r.status==='invalid'){dispatch.interrupt();dispatch.api.revokeGrant()}
+   if(r.status==='invalid'){dispatch.interrupt();dispatch.reset()}
    return r;
  },
  sync(s,p){
@@ -59,53 +62,19 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
    if(r.status==='applied')dispatch.onSync(s);
    return r;
  },
- capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.24.0',perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
-const world='harbor-demo', room='library';
-// Two reviewed, public fixtures. No untrusted UI draft can become active.
-const revisions=new Map([['v1','窗边是蓝色长桌 LCP_DESK_73。'],['v2','窗边是绿色矮桌 LCP_TABLE_26。']]);
-let revision='v1';
-function publish(worldId,version){
- if(worldId!==world||!revisions.has(version))return false;
- session.invalidate();generation++;revision=version;
- return true;
-}
-const owns=compileOwners([[world,room,'desk','LCP'],[world,room,'outside','external']]);
+ capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.25.0',unifiedModel:1,perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
 let activeOwner;
 function readContext(route){
- if(prompts.blocked()||!runtime.api.effectiveSettings().scene)return null;
- if(!fixtures){
-    if(!['normal','swipe','regenerate'].includes(route.generationType))return null;
-    const t=tracking(get(),generation,route);
-    return t===undefined?current(get(),generation):t;
- }
- const c=get(), card=c.characters[c.characterId];
- if(!c.chatId || card?.name!=='LCP_Orchid' || !card.description.includes('CARD_ORCHID_57'))return null;
- return {chatId:c.chatId,scope:{worldId:world,saveId:'synthetic',branchId:c.chatId,
-   revisionId:String(generation),candidateId:'simulation',viewerId:'tester'}};
+ if(prompts.blocked()||!runtime.api.effectiveSettings().scene||!['normal','swipe','regenerate'].includes(route.generationType))return null;
+ return current(get(),generation);
 }
-const session=createSceneSession({readContext,owns:(...args)=>fixtures?owns(...args):activeOwner?.(...args),
- timeoutMs:400,report:code=>reports.push(code),
+const session=createSceneSession({readContext,owns:(...args)=>activeOwner?.(...args),
+ timeoutMs:400,report:code=>{reports[0]=code},
  async getSceneView(anchor,signal){
-   if(!fixtures){
-     const state=readContext(anchor);
-     if(!state)return null;
-     if(state.loc&&await digest(get(),state.loc)!==state.proof)return null;
-     if(signal.aborted)return null;
-     activeOwner=state.owns;
-     return state.view;
-   }
-   const text=get().chat.findLast(m=>m.is_user)?.mes||'';
-   const cmd=text.match(/TEST_[A-Z]+/)?.[0];
-   requests.push({cmd,id:anchor.requestId,type:anchor.generationType,swipe:anchor.swipeId});
-   if(cmd==='TEST_ERROR')throw Error('simulated');
-   if(cmd==='TEST_SLOW'||cmd==='TEST_STOP')await new Promise(r=>setTimeout(r,850));
-   if(!['TEST_DESK','TEST_SLOW','TEST_STOP'].includes(cmd))return null;
-   const fixtureContext=readContext();
-   if(!fixtureContext || signal.aborted)return null;
-   const {scope}=fixtureContext,binding={world,branch:scope.branchId,candidate:scope.candidateId};
-   const fact={id:'desk',text:revisions.get(revision),tag:'space',source:'atlas:'+revision,visibility:'public',status:'confirmed'};
-   return {schemaVersion:'0.2',scope,pack:{...binding,places:[{id:room,state:'open',name:'旧港阅览室',
-     facts:[fact,{...fact,id:'outside',text:'LCP_FORBIDDEN_97'}]}]},turn:{...binding,place:room,previous:'hall',tags:[]}};
+   const state=readContext(anchor);
+   if(!state||signal.aborted)return null;
+   activeOwner=state.owns;
+   return state.view;
  }});
 const c=get(), listeners=[
  [c.eventTypes.CHAT_COMPLETION_PROMPT_READY,prompts.prompt],
@@ -138,49 +107,43 @@ for(const name of ['CHAT_CHANGED','CHAT_RENAMED','CHAT_CREATED','MESSAGE_SWIPED'
    acting.invalidate();
    if((name==='GENERATION_ENDED'&&!quietOnly)||['GENERATION_STOPPED','CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'].includes(name))dispatch.revokeScene();
    if(name==='GENERATION_ENDED'||name==='GENERATION_STOPPED')quietOnly=false;
-   events.push(name);generation++;session.invalidate();
+   generation++;session.invalidate();
  };
  listeners.push([c.eventTypes[name],fn]);
 }
 const attach=()=>{acting.attach(window);return session.attach(window)};
 const disconnect=()=>{acting.disconnect();session.disconnect()};
-if(fixtures)window.LCPTest={events,reports,requests,attach,disconnect,publish,lcPresentAtLoad:!!window.LoreCodex};
 const invalidate=()=>{historyVersion++;generation++;session.invalidate()};
-const onStorage=e=>{if(!e.key||e.key===settingsKey)runtime.changed();if(!e.key||e.key===storeKey){guidance.clear();proposals.cancel();cast.cancel()}if(!e.key||e.key===storageKey||e.key===trackKey)invalidate()};
-const launch=document.createElement('button');
-launch.id='lcp-sandbox-open';
-launch.textContent='LC Plus · 场景档案（隔离测试）';
-launch.className='menu_button';
-launch.style.width='fit-content';
-launch.onclick=()=>{
+const onStorage=e=>{if(!e.key||e.key===modelSettingsKey){dispatch.reload();guidance.clear();proposals.cancel();cast.cancel();document.querySelector("#lcp-book")?.close()}if(!e.key||e.key===settingsKey)runtime.changed();if(!e.key||e.key===storeKey){guidance.clear();proposals.cancel();cast.cancel()}if(!e.key||e.key===storageKey)invalidate()};
+function openStudio(){
  const dialog=document.createElement('dialog');
- dialog.id='lcp-sandbox-editor';
- dialog.style.cssText='width:94vw;height:90vh;padding:8px;background:#ede8dc;color:#201d1a';
+ dialog.id='lcp-studio';
+ dialog.style.cssText='width:94vw;height:90vh;padding:8px;background:#ede8dc;color:#201d1a;grid-template-columns:auto 1fr auto;align-items:center;grid-template-rows:auto minmax(0,1fr);gap:4px';
  const close=document.createElement('button');
  close.style.cssText='color:#66231c;background:#faf8f2;border:1px solid #baab90;border-radius:4px;cursor:pointer;padding:4px 14px;margin-bottom:4px';
- close.textContent='关闭预览';
+ close.textContent='关闭编辑器';
  close.onclick=()=>dialog.close();
  const frame=document.createElement('iframe');
  frame.src=new URL('studio.html',import.meta.url).href;
- frame.title='LC Plus 离线场景档案';
- frame.style.cssText='width:100%;height:calc(100% - 35px);border:none';
+ frame.title='LC Plus 场景档案';
+ frame.style.cssText='width:100%;height:100%;grid-column:1/-1;border:none';
  dialog.append(close,frame);
- if(!fixtures)mount({dialog,frame,get,invalidate,report:()=>reports.at(-1)});
- if(!fixtures)mountTrack({dialog,frame,get,invalidate,version:()=>historyVersion});
+ mount({dialog,frame,get,invalidate,report:()=>reports.at(-1)});
+
  dialog.onclose=()=>dialog.remove();
  document.body.append(dialog);
- dialog.showModal();
+ dialog.showModal();dialog.style.display="grid";
 };
 let started=false;
 export function enable(){
  if(started)return;
  started=true;
  window.LCPlus=api;runtime.changed();
- removeBook=mountBook(get,()=>historyVersion,[habitat,memory,guidance.plugin,proposals,cast,dispatch.plugin,runtime.review,runtime.controls]);
+ removeBook=mountBook(get,()=>historyVersion,[habitat,memory,guidance.plugin,proposals,cast,dispatch.plugin,runtime.review,runtime.controls],{openStudio,manualModel:dispatch.manualModel});
  window.addEventListener('storage',onStorage);
  for(const [key,fn] of listeners)c.eventSource.on(key,fn);
- document.querySelector('#extensions_settings')?.prepend(launch);
- if(!fixtures)guidance.attach(window);
+
+ guidance.attach(window);
  attach();
 }
 export function disable(){
@@ -191,8 +154,8 @@ export function disable(){
  for(const [key,fn] of listeners)c.eventSource.removeListener(key,fn);
  proposals.cancel();cast.cancel();
  guidance.disconnect();
- launch.remove();
- document.querySelector('#lcp-sandbox-editor')?.remove();
+
+ document.querySelector('#lcp-studio')?.remove();
  disconnect();
 }
 enable();

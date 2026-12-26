@@ -64,12 +64,12 @@ export function mount({dialog,frame,get,invalidate,report}){
        }
        data=candidate;
      }catch(e){msg.textContent=e.message}
-     line('只发布以上公开事实。地点由你手动指定，询问环境或输入 #标签 时取材。编辑草稿不会自动更新。仅限本机测试。','margin-top:12px;color:#695e53');
+     line('只发布以上公开事实。地点由你手动指定，询问环境或输入 #标签 时取材。编辑草稿不会自动更新。仅保存在当前浏览器。','margin-top:12px;color:#695e53');
      const change=action=>async()=>{
        try{
          if(action==='unbind'&&!confirm('解除此聊天绑定并清除它的本地版本历史？草稿不变。'))return;
          const result=await navigator.locks.request(storageKey,()=>{
-           if(!panel.open||!dialog.open||identity(get())!==target||localStorage.getItem(storageKey)!==snapshot)
+           if(get().isGenerating()||!panel.open||!dialog.open||identity(get())!==target||localStorage.getItem(storageKey)!==snapshot)
               throw Error('聊天或发布版本已变化，请重新核对。');
            if(action==='publish'&&JSON.stringify(project(draft()))!==JSON.stringify(data))
               throw Error('草稿已变化，请重新核对。');

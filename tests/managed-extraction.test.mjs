@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { createLedger } from '../ledger.mjs';
 import { createDispatch } from '../dispatch.mjs';
 
-function setup() {
+function setup(storage, chatId = 'fixture') {
   const ledger = createLedger(() => dispatch.onInvalidate());
-  const context = { characterId: 0, characters: [{ avatar: 'fixture.png' }], chatId: 'fixture', chatMetadata: { integrity: 'fixture' } };
-  const dispatch = createDispatch(ledger, () => context);
+  const context = { characterId: 0, characters: [{ avatar: 'fixture.png' }], chatId, chatMetadata: { integrity: 'fixture' } };
+  const dispatch = createDispatch(ledger, () => context, { storage });
   let epoch = 0, scope;
   function bind(path, changes = {}) {
     scope = {
@@ -25,24 +25,15 @@ function setup() {
     };
   }
   bind(['root', 'a'])();
-  const controls = {
-    'remote-duration': { value: 'session' }, 'duration-help': {},
-    'remote-url': { value: 'https://fixture.invalid/v1/chat/completions' },
-    'remote-purpose': { value: 'guidance' }, 'remote-model': { value: 'fixture-model' },
-    'remote-key': { value: 'fixture-key' }, 'remote-on': { checked: true },
-    'extract-context': { checked: false }, 'remote-context': { checked: false }, 'remote-state': {},
-  };
-  const handlers = new Map();
-  dispatch.plugin.render({
-    content: { isConnected: true }, $: id => controls[id],
-    click: (id, handler) => handlers.set(id, handler), feedback: () => {},
-  });
-  function grant(purpose, includeContext = false) {
-    controls['remote-on'].checked = true;
-    controls['extract-context'].checked = includeContext;
-    controls['remote-purpose'].value = purpose;
-    controls['remote-key'].value = 'fixture-key';
-    handlers.get('remote-grant')();
+  function grant(purpose, extractContext = false, remember = false) {
+    const caps = dispatch.capabilities();
+    dispatch.configure({
+      url: 'https://fixture.invalid/v1/chat/completions', model: 'fixture-model', key: 'fixture-key',
+      guidance: purpose === 'guidance' || Boolean(caps.grantId),
+      extract: purpose !== 'guidance' || Boolean(caps.extractGrantId),
+      batch: purpose === 'batch' || Boolean(caps.batchGrantId),
+      context: false, extractContext, remember,
+    });
   }
   function job() {
     return {
@@ -54,7 +45,7 @@ function setup() {
   const submit = (options = {}) => dispatch.api.submitExtraction({ ...job(), ...options }, {
     secret: '禁止传送', instruction: '提炼', input: '私有输入', reply: '私有回复', context: '私有背景',
   });
-  return { dispatch, bind, grant, handlers, submit, job };
+  return { dispatch, bind, grant, submit, job };
 }
 
 function response(content = '{}', finish_reason = 'stop') {
@@ -62,7 +53,7 @@ function response(content = '{}', finish_reason = 'stop') {
 }
 
 test('two independent permissions and individual revocation', () => {
-  const { dispatch, grant, handlers } = setup();
+  const { dispatch, grant } = setup();
   assert.equal(dispatch.capabilities().managedExtraction, 1);
   grant('guidance');
   const guidance = dispatch.capabilities().grantId;
@@ -71,10 +62,10 @@ test('two independent permissions and individual revocation', () => {
   const extraction = dispatch.capabilities().extractGrantId;
   assert.ok(extraction);
   assert.equal(dispatch.capabilities().grantId, guidance);
-  handlers.get('remote-revoke')();
+  dispatch.api.revokeGrant();
   assert.equal(dispatch.capabilities().extractGrantId, extraction);
   grant('guidance');
-  handlers.get('extract-revoke')();
+  dispatch.api.revokeExtraction();
   assert.ok(dispatch.capabilities().grantId);
   assert.equal(dispatch.capabilities().extractGrantId, null);
   dispatch.reset();
@@ -192,7 +183,7 @@ test('cross-purpose grants, rotated permission, quiet and global disable block t
     ...env.job(), purpose: 'guidance', kind: 'guidance', task: 'guidance', grantId: extractGrantId,
   }, '指导');
   assert.equal((await guidance.result).status, 'disabled');
-  env.grant('extract');
+  env.grant('extract', true);
   assert.notEqual(env.dispatch.capabilities().extractGrantId, extractGrantId);
   assert.equal((await env.submit({ grantId: extractGrantId }).result).status, 'disabled');
   assert.equal((await env.submit({ generationType: 'quiet' }).result).status, 'disabled');
@@ -222,9 +213,57 @@ for (const branch of [true, false]) {
     const grantId = env.dispatch.capabilities().extractGrantId;
     env.bind(branch ? ['root', 'a', 'b'] : ['root', 'other'],
       branch ? { branchId: 'fork' } : { candidateId: 'next' })();
-    assert.equal(env.dispatch.capabilities().extractGrantId, null);
+    assert.ok(env.dispatch.capabilities().extractGrantId);
+    assert.notEqual(env.dispatch.capabilities().extractGrantId, grantId);
     assert.equal((await env.submit({ grantId }).result).status, 'disabled');
     assert.equal(network.mock.callCount(), 0);
     env.dispatch.reset();
   });
 }
+
+function localStore() {
+  const data = new Map();
+  return {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: key => data.delete(key),
+    values: () => [...data.values()],
+  };
+}
+
+test('remembered extraction survives refresh with a fresh ticket only in its chat', async t => {
+  const storage = localStore();
+  const network = t.mock.method(globalThis, 'fetch', async () => response());
+  const first = setup(storage);
+  first.grant('extract', false, true);
+  const grantId = first.dispatch.capabilities().extractGrantId;
+  assert.ok(grantId);
+  const other = setup(storage, 'other');
+  assert.equal(other.dispatch.capabilities().extractGrantId, null);
+  const refreshed = setup(storage);
+  assert.ok(refreshed.dispatch.capabilities().extractGrantId);
+  assert.notEqual(refreshed.dispatch.capabilities().extractGrantId, grantId);
+  assert.equal((await refreshed.submit({ grantId }).result).status, 'disabled');
+  assert.equal((await refreshed.submit().result).status, 'success');
+  assert.equal(network.mock.callCount(), 1);
+  refreshed.dispatch.api.revokeExtraction();
+  const reopened = setup(storage);
+  assert.equal(reopened.dispatch.capabilities().extractGrantId, null);
+  assert.equal((await reopened.submit({ grantId }).result).status, 'disabled');
+  assert.equal(network.mock.callCount(), 1);
+});
+
+test('session-only key cannot authorize transport after reload', async t => {
+  const storage = localStore();
+  const network = t.mock.method(globalThis, 'fetch', async () => response());
+  const first = setup(storage);
+  first.grant('extract', false, true);
+  first.grant('extract', false, false);
+  const grantId = first.dispatch.capabilities().extractGrantId;
+  assert.ok(grantId);
+  assert.ok(!storage.values().join('').includes('fixture-key'));
+  const refreshed = setup(storage);
+  assert.equal(refreshed.dispatch.capabilities().extractGrantId, null);
+  assert.equal((await refreshed.submit({ grantId }).result).status, 'disabled');
+  assert.equal(network.mock.callCount(), 0);
+});

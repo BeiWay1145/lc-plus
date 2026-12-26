@@ -64,7 +64,7 @@ dialog::backdrop{background:#15120d66}
 </style>
 <body>
 <header><div class="brand"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 19V5q0-2 3-2h13v7M3 19q0-2 3-2h7M3 19q0 2 3 2h8M7 7h8M7 11h5M18 12v9M13.5 16.5h9"/></svg>LC Plus</div>
-<strong>场景档案</strong><span class="muted version">v0.3 · 离线</span>
+<strong>场景档案</strong>
 <span id="saved" role="status"></span>
 <div class="row tools"><select id="theme" aria-label="主题"><option value="paper">素笺</option><option value="lamp">墨灯</option><option value="white">素白</option><option value="black">玄黑</option></select>
 <button id="undo">撤销</button><button id="import">导入</button><input id="file" type="file" accept="application/json,.json" hidden>
@@ -72,7 +72,7 @@ dialog::backdrop{background:#15120d66}
 <main>
 <nav>
 <div class="row"><b>当前档案集</b><button id="book" class="link">设置</button></div>
-<h2 id="bookName"></h2><div class="row small"><button id="newBook">新建档案集</button><button id="demo">载入示例</button></div>
+<h2 id="bookName"></h2><div class="row small"><button id="newBook">新建档案集</button></div>
 <hr><div class="row"><b id="count"></b><button id="create" class="link">＋ 新建场景</button></div>
 <input type="search" id="search" placeholder="搜索场景、ID 或事实" aria-label="搜索场景">
 <div id="list"></div>
@@ -206,21 +206,6 @@ const states={open:'开放',closed:'关闭',planned:'规划中'};
 const ownerNames={LCP:'LCP',external:'其他系统',unknown:'未分配'};
 const title=(map,key)=>Object.hasOwn(map,key)?map[key]:key;
 const uid=prefix=>prefix+'-'+crypto.randomUUID().slice(0,12);
-const sample=()=>{
-    const scene=(id,name,rows)=>({id,name,state:'open',adjacent:[],facts:rows.map(([key,tag,text],i)=>({
-        id:key,tag,text,source:'atlas:'+id+':'+(i+1),owner:'LCP',visibility:'public',status:'confirmed'
-    }))});
-    return {format:fmt,version:ver,worldId:'mist-harbor',name:'雾港纪事 · 示例',places:[
-        scene('reading-room','旧港阅览室',[
-            ['windows','space','临港的三扇高窗下，摆着一排橡木长桌。'],
-            ['maps','space','借阅台旁的旋转木架上插着卷起的航海图。'],
-            ['light','lighting','黄铜台灯把暖黄的光拢在桌面上。'],
-            ['bell','sound','潮水漫过石阶时，窗外会传来浮标的铃声。']]),
-        scene('quay','石阶码头',[['steps','space','石阶一直延伸到水面，靠岸的一侧钉着铁环。'],['salt','air','空气里有海盐和焦油的气味。']]),
-        scene('shop','钟表铺',[['wall','space','一整面墙上挂着大小不一的摆钟。'],['tick','sound','不同步的滴答声从四面传来。']]),
-        scene('garden','玻璃温室',[['vine','space','藤蔓沿着玻璃顶棚下的铁梁攀爬。']])
-    ]};
-};
 function validate(book){
     const check=(ok,msg)=>{if(!ok)throw Error(msg)};
     const fields=(obj,allowed)=>check(obj && typeof obj==='object' && !Array.isArray(obj) &&
@@ -250,7 +235,7 @@ function validate(book){
     check(new Blob([JSON.stringify(book,null,2)]).size<=5242880,'档案超过 5 MiB，请拆分。');
     return book;
 }
-let book=sample(), prior=null, current, mode='enter', tags=new Set(), changes=new Set(), timer, canSave=true, lastDraft;
+let book={format:fmt,version:ver,name:'未命名档案集',worldId:uid('world'),places:[]}, prior=null, current, mode='enter', tags=new Set(), changes=new Set(), timer, canSave=true, lastDraft;
 const active=()=>book.places.find(x=>x.id===current);
 const notify=msg=>{clearTimeout(timer);$('toast').textContent=msg;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,3500)};
 function theme(value){$('theme').value=value;document.documentElement.dataset.theme=value}
@@ -258,7 +243,7 @@ try{
     theme(localStorage.getItem(store+'.theme')||'paper');
     const draft=lastDraft=localStorage.getItem(store);
     if(draft)book=validate(JSON.parse(draft));
-    $('saved').textContent=draft?'已恢复本地草稿':'示例 · 未保存';
+    $('saved').textContent=draft?'已恢复本地草稿':'空白档案 · 未保存';
 }catch{canSave=false;$('saved').textContent='草稿不可用，请导出备份'}
 $('theme').onchange=e=>{theme(e.target.value);try{localStorage.setItem(store+'.theme',e.target.value)}catch{}};
 function reset(){tags.clear();changes.clear();mode='enter'}
@@ -447,7 +432,7 @@ function replace(next){
         save(next,next.places[0]?.id??null,true);
     },'确认载入');
 }
-$('demo').onclick=()=>replace(sample());
+
 $('import').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
     const file=e.target.files[0];e.target.value='';

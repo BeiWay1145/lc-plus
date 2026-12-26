@@ -1,10 +1,10 @@
 {
-  "display_name": "LC Plus · Dev 18773",
+  "display_name": "LoreCodex Plus",
   "loading_order": 60,
   "requires": [],
   "optional": [],
   "js": "entry.js",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "hooks": {
     "enable": "enable",
     "disable": "disable",

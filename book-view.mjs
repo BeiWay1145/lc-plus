@@ -3,7 +3,7 @@ const sections=[
  ['overview','总览',[]], ['people','人物',[1,2,4]], ['history','经历',[7,0]],
  ['acting','演绎',[3,5]], ['settings','设置',[6,8]]
 ];
-const names=['手工记录','人物生境','记忆与成长','表演指导','成长提案','多人同场','授权与模型','公开纪要','模块设置'];
+const names=['手工记录','人物生境','记忆与成长','表演指导','成长提案','多人同场','模型设置','公开纪要','模块设置'];
 const icons={
  book:'M12 6C9 4 6 4 2 4v15c4 0 7 0 10 2 3-2 6-2 10-2v-7M12 6v15M16 6h6m-3-3v6',
  close:'M5 5l14 14M19 5 5 19',
@@ -34,11 +34,11 @@ export function shell({html,index,src,c,world,b,caps,settings}){
  <div class="signals">
  ${status('角色卡',world?'已同步':'未同步',!!world,'signal-card')}
  ${status('手工档案',b?'已绑定':'未创建',!!b,'signal-manual')}
- ${status('卡侧外发',!settings.remote?'已禁止':caps.extractGrantId?(caps.grantId?'双许可':'仅提炼'):caps.grantId?'已授权':'未授权',settings.remote&&(caps.grantId||caps.extractGrantId),'signal-grant')}
+ ${status('卡侧外发',!settings.remote?'已禁止':caps.extractGrantId?(caps.grantId?'指导与提炼':'仅提炼'):caps.grantId?'已启用':'未启用',settings.remote&&(caps.grantId||caps.extractGrantId),'signal-grant')}
  </div>
  <p class="warning" id="signal-emergency" ${settings.emergency?'':'hidden'}>紧急停用中</p>
  <nav class="sub" aria-label="功能页">${sections.flatMap(([key,,ids])=>ids.map(id=>`<button id="tab${id}" data-page="${id}" ${key===group?'':'hidden'} ${current(index===id)}>${names[id]}</button>`)).join('')}</nav>
- <div class="rail-footer">LoreCodex Plus <span>v${html(caps.version)}</span></div>
+ <button id="open-studio">场景档案</button><div class="rail-footer">LoreCodex Plus <span>v${html(caps.version)}</span></div>
  </aside><article id="content" tabindex="-1"></article></main>`;
 }
 const landscape=`<svg class="landscape" aria-hidden="true" viewBox="0 0 330 104" fill="currentColor">
@@ -54,9 +54,9 @@ export function overview({html,b,world,active,settings,caps,items,guideStatus}){
  const recent=list=>list.map(e=>`<p class="recent">${html(e.text)}</p>`).join('');
  return `<div class="overview">
  <div class="front">${landscape}<h2>本局档案</h2><div id="card-status">${html(world?'卡侧已接入 · '+world:'卡侧未同步')}${settings.emergency?' · 紧急停用中':''}</div></div>
- ${row('focus','最近取材','jump-grant','授权与模型',`<div id="guide-summary">${html(guideStatus)}</div>
+ ${row('focus','最近取材','jump-grant','模型设置',`<div id="guide-summary">${html(guideStatus)}</div>
  ${r?`<div class="metrics">${[['命中人物',r.people],['资料来源',r.sources],['关键约定',r.keyFacts],['耗时',r.elapsedMs+' ms']].map(([key,v])=>`<div><small>${key}</small><b>${html(v)}</b></div>`).join('')}</div><small>仅显示最近一次准备结果，正文是否采用由生成模型决定。</small>`:''}
- <div class="permit-line">卡侧外发许可　<span id="grant-summary">${html(caps.grantMessage+' · 提炼 '+caps.extractGrantMessage)}</span></div>`)}
+ <div class="permit-line">自动调用　<span id="grant-summary">${html(caps.grantMessage+' · 提炼 '+caps.extractGrantMessage)}</span></div>`)}
  ${row('list','公开纪要','jump-history','查看纪要',recent(items.slice(0,2))||`<p>${!settings.recall?'召回已关闭，可在设置中启用。':world?'角色卡还未提交可见的公开经历。':'角色卡同步后，这里会显示最近的公开经历。'}</p>`)}
  ${row('pen','手工记录','jump-manual',b?'记录经历':'创建档案',b?recent(active.slice(-2).reverse())||'<p>尚无有效记录，可为当前候选记下已确认的事实。</p>':'<p>自行记录经历或编辑人物生境时，可创建本机档案。</p>')}
  </div>`;
@@ -66,7 +66,7 @@ export function manual({html,b,world}){
  <small id="card-status">${html(world?'卡侧已接入 · '+world:'卡侧未同步')}</small><div id="journal-status">${b?'已绑定 · '+html(b.world):'尚未创建（可选）'}</div>
  ${b&&world&&b.world!==world?'<p>与卡侧世界 ID 不同，本机资料保持独立。</p>':''}</div>
  ${b?`<div class="row"><button id="fork">从此处分支</button><button id="export-journal">备份（含作者记录）</button></div>`:
- '<p>仅保存在当前浏览器。创建后可记录本轮经历、编辑人物生境。不会授权模型，也不会导入同世界的其他聊天。</p><label>世界 ID<input id="world" maxlength="80" placeholder="例如 harbor"></label><button id="bind" class="primary">创建本机手工档案</button><div role="alert" id="bind-error"></div>'}
+ '<p>仅保存在当前浏览器。创建后可记录本轮经历、编辑人物生境。不会启用自动调用，也不会导入同世界的其他聊天。</p><label>世界 ID<input id="world" maxlength="80" placeholder="例如 harbor"></label><button id="bind" class="primary">创建本机手工档案</button><div role="alert" id="bind-error"></div>'}
  <details><summary>恢复备份${b?'与分支信息':''}</summary>
  ${b?`<p>存档　${html(b.root.slice(0,8))}　分支　${html(b.id.slice(0,8))}　父分支　${html(b.parent?.id?.slice(0,8)||'无')}</p>`:''}
  <label>恢复同一聊天的经历备份<input id="restore" type="file" accept=".json"></label>
@@ -76,6 +76,6 @@ export function onboarding(index,world,settings){
  const hint={1:'编辑人物的日常环境、习惯和演绎示例',2:'根据已确认的经历，记录人物的理解和关系变化',4:'从当前回复提取待确认的变化',3:'为下一次正文准备人物指导',5:'按在场人物各自的知情范围准备指导'}[index];
  if(index===7)return `<h2>公开纪要</h2><p>${!settings.recall?'召回已关闭，可在模块设置中启用。':'等待角色卡同步当前聊天。没有联动的角色卡也可以使用手工记录。'}</p><button data-page="${!settings.recall?8:0}">${!settings.recall?'模块设置':'手工记录'}</button>`;
  return `<h2>${names[index]}</h2><p>${hint}，需要先创建本机手工档案。</p><button data-page="0" class="primary">前往创建</button>
- <div class="note">${world?'角色卡已同步，可直接查看公开纪要或设置调用许可。':'如果角色卡支持自动取材，同步后即可使用，无需创建手工档案。'}</div>
- <div class="row"><button data-page="7">公开纪要</button><button data-page="6">授权与模型</button></div>`;
+ <div class="note">${world?'角色卡已同步，可直接查看公开纪要或设置模型。':'如果角色卡支持自动取材，同步后即可使用，无需创建手工档案。'}</div>
+ <div class="row"><button data-page="7">公开纪要</button><button data-page="6">模型设置</button></div>`;
 }

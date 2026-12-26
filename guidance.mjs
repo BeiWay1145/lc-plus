@@ -80,7 +80,7 @@ export function createGuidance(get,version){
  }
  function attach(win){host=win;host.addEventListener('lorecodex:ready',ready);ready()}
  function disconnect(){clear();host?.removeEventListener('lorecodex:ready',ready);host=null;off?.();off=null}
- const plugin={leave:cancel,name:'表演指导',render({db,b,c,src,content,$,click,valid,raw}){
+ const plugin={leave:cancel,name:'表演指导',render({manualModel,db,b,c,src,content,$,click,valid,raw}){
    const people=profilesFor(db,b).sort((x,y)=>Number(!!b.stars?.includes(y.id))-Number(!!b.stars?.includes(x.id)));
    const options=people.map((p,i)=>`<option value="${i}">${html(p.name)}</option>`).join('');
    const status=approved?.target===b.target&&approved.raw===raw&&approved.proof===src.proof&&!approved.request?'已启用 · 等待下一次正文':'未启用';
@@ -91,9 +91,7 @@ export function createGuidance(get,version){
    <label><input type="checkbox" id="guide-last">另附已选回复开头最多 200 字给独立模型（请先核对是否可公开）</label>
    <div id="guide-input" class="note">仅选取公开生境与当事人已知的公开亲历记录。</div><small id="guide-refs"></small>
    <details><summary>可选 · 独立模型润色</summary>
-   <p>点击调用会把上方取材和固定任务说明发送到指定服务。请确认服务可信。密钥仅供本次输入。</p>
-   <label>完整 Chat Completions 地址<input id="guide-url" placeholder="https://…/v1/chat/completions"></label>
-   <div class="row"><label>模型<input id="guide-model"></label><label>密钥（可空）<input type="password" autocomplete="off" id="guide-key"></label></div>
+   <p>点击调用会把上方取材和固定任务说明发送到指定服务。请确认服务可信。使用「设置 → 模型设置」的连接。</p>
    <label>等待上限<select id="guide-time"><option value="12">12 秒</option><option value="45">45 秒</option></select></label><button id="guide-call">发送预览资料</button><button id="guide-stop">取消调用</button></details>
    <label><input id="guide-only" type="checkbox">仅使用演绎建议（无有效建议时不带入本地原料，须先勾选再调用）</label>
    <h2>待确认的指导</h2><div class="note" id="guide-result">尚未取材</div>
@@ -130,10 +128,10 @@ export function createGuidance(get,version){
      if(pending)return;
      approved=null;const ctrl=pending=new AbortController(),ticket=++seq;
      const timer=setTimeout(()=>ctrl.abort(),Number($('guide-time').value)*1000);
-     const key=$('guide-key').value;$('guide-key').value='';
+
      report('调用中…');display('');
      try{
-       const text=await suggest({endpoint:$('guide-url').value,model:$('guide-model').value,key,text:draft.input,signal:ctrl.signal});
+       const text=await suggest({...manualModel(),text:draft.input,signal:ctrl.signal});
        if(current()&&ticket===seq&&pending===ctrl&&!ctrl.signal.aborted){
          display(text?draft.text.split('\n')[0]+'\n'+text:'',!!text);report(text?'请核对建议':'无变化');
        }
