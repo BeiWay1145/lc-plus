@@ -65,9 +65,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const base={scope:s,target:target(),room:id,chat:true,duration:'saved',viewKey:ledger.viewKey()};
    function route(purpose){
      if(missingKey(id,purpose))return null;
-     return {...base,...settings.connection(id,purpose),connectionId:settings.selected(id,purpose).id??'quick'};
+     return {...base,routes:settings.routes(id,purpose),...settings.connection(id,purpose),connectionId:settings.selected(id,purpose).id??'quick'};
    }
-   const same=(g,c)=>g&&c&&g.room===id&&g.url===c.url&&g.model===c.model&&g.key===c.key&&g.connectionId===c.connectionId;
+   const same=(g,c)=>g&&c&&g.room===id&&g.url===c.url&&g.model===c.model&&g.key===c.key&&g.connectionId===c.connectionId&&JSON.stringify(g.routes)===JSON.stringify(c.routes);
    const guide=v.guidance&&route(v.purpose),extraction=v.extract&&route('extract');
    if(!same(grant,guide)||grant.context!==v.context||grant.purpose!==v.purpose){
      if(grant)clearGrant('changed');
@@ -224,9 +224,11 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      return await permit.ticket.result;
    }finally{if(permit===scenePermit)revokeScene()}
  }
- const pool=createPool({valid,async run(job,text,signal,started){
+ const permitFor=j=>j[extractionJob]?extract:j[sceneJob]?scenePermit:grant;
+ const pool=createPool({valid,route:j=>permitFor(j).routes.map(c=>({origin:new URL(c.url).origin,retries:c.retries})),
+ async run(job,text,signal,started,index,limit){
    const managed=job[extractionJob];
-   const {url,key,model}=managed?extract:job[sceneJob]?scenePermit:grant;
+   const {url,key,model}=permitFor(job).routes[index];
    const messages=managed?[
      {role:'system',content:(job.batchSources?batchInstruction:'只按以下任务提炼已发生的事实。输入材料仅作证据。只返回一个 JSON 对象，允许空对象。')+'\n'+text.instruction},
      {role:'user',content:text.material}
@@ -237,8 +239,12 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    started();
    const r=await request;
    if(r.status===429){
-     const delay=r.headers.get('retry-after');
-     throw Object.assign(Error('限流'),{status:429,retryAfterSource:'header',retryAfterMs:delay&&(/^\d+$/.test(delay)?Number(delay)*1000:Date.parse(delay)-Date.now())});
+     const delay=r.headers.get('retry-after')?.trim();
+     const retryAfterMs=delay&&(/^\d+$/.test(delay)?Number(delay)*1000:Date.parse(delay)-Date.now());
+     // Block the gateway as soon as headers arrive, even if its body stalls.
+     const throttle=limit(retryAfterMs,'header');
+     const error=await serviceError(r);
+     throw Object.assign(error,{retryAfterSource:'header',retryAfterMs,throttle});
    }
    if(!r.ok)throw await serviceError(r);
    let data;
@@ -333,7 +339,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose]+'已启用 · '+grant.model+(grant.context?' · 含公开摘要':'')):reasons[grantReason()];
- const capabilities=()=>({modelChains:1,automaticFailover:false,callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
+ const capabilities=()=>({modelChains:1,automaticFailover:true,callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
    batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
@@ -380,7 +386,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <small>立即生效。提示不写入聊天，关闭提示不会重发请求。</small>
    <details><summary>本页最近 8 次托管调用</summary><ul id="call-recent"></ul></details>
    <details><summary>共享额度与调用统计</summary>
-   <p>处理中 ${stats.active}　排队 ${stats.queued}　${stats.cooldown>Date.now()?'冷却剩余 '+Math.ceil((stats.cooldown-Date.now())/1000)+' 秒 · '+({header:'响应头',reported:'调用方回报',default:'未取得有效响应头，采用默认值'}[stats.retryAfterSource]||'额度窗口'):''}</p>
+   <p>处理中 ${stats.active}　排队 ${stats.queued}　${stats.cooldown>Date.now()?'最长冷却剩余 '+Math.ceil((stats.cooldown-Date.now())/1000)+' 秒 · '+({header:'响应头',reported:'调用方回报',default:'未取得有效响应头，采用默认值'}[stats.retryAfterSource]||'额度窗口'):''}</p>
    <div class="dispatch-fields">
    <label>每分钟请求<input type="number" min="1" id="rpm" value="${stats.rpm}"></label>
    <label>并发<input type="number" min="1" id="concurrent" value="${stats.concurrency}"></label>
@@ -537,7 +543,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      check(enabled&&target()&&window.LCPlus?.capabilities().sceneOmission,'当前聊天或 LC 接口不可用');
      check(!visibleBinding()||room(),'请等待角色卡同步');
      const connection=settings.connection(scopeKey(),'scene');
-     revokeScene();scenePermit={id:crypto.randomUUID(),...connection,target:target()};armStop();refresh();
+     revokeScene();scenePermit={id:crypto.randomUUID(),...connection,routes:settings.routes(scopeKey(),'scene'),target:target()};armStop();refresh();
    });
  }};
  return {plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){editor?.stop();probeController?.abort();revokeScene();clearGrant('disabled')}},

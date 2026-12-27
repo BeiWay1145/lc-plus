@@ -47,7 +47,7 @@ function normalizePlan(plan,library){
      return {id,enabled,retries};
    });
  }
- return {enabled:plan.enabled,chains};
+ return {enabled:plan.enabled,chains,...(plan.enabled&&plan.automatic===true?{automatic:true}:{})};
 }
 export function modelSettings(storage){
  if(storage===undefined&&typeof window!=='undefined'){
@@ -112,7 +112,21 @@ export function modelSettings(storage){
    check(!c.needsKey||c.key,'请补填'+(c.name||'快捷连接')+'的密钥');
    return {url:c.url,model:c.model,key:c.key};
  }
- return {reload,save,disable,selected,connection,read:()=>saved,options,
+ function routes(room,purpose){
+   const plan=options(room)?.plan;
+   const rows=routeRows(plan,purpose).filter(r=>r.enabled);
+   const automatic=plan?.enabled&&plan.automatic;
+   const result=[];
+   for(const row of automatic?rows:rows.slice(0,1)){
+     const c=row.id==='quick'?saved:saved.library.find(v=>v.id===row.id);
+     if(c.needsKey&&!c.key)continue;
+     // Aliases of the same endpoint and model must not multiply a retry budget.
+     if(result.some(v=>v.url===c.url&&v.model===c.model))continue;
+     result.push({id:row.id,url:c.url,key:c.key,model:c.model,retries:automatic?row.retries:0});
+   }
+   return result;
+ }
+ return {reload,save,disable,selected,connection,routes,read:()=>saved,options,
    forget(){storage?.removeItem(modelSettingsKey);saved=null;raw=storage?.getItem(modelSettingsKey)}};
 }
 

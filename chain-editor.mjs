@@ -4,7 +4,7 @@ import {endpoint,normalizeLibrary,probe,purposes,quickPlan,routeRows} from './mo
 const materials={guidance:'人物资料与获准摘要',extract:'输入、完整回复及获准前情',summary:'卡侧纪要材料',action:'行动材料',
  scene:'自动检索原幕全文',polish:'手工预览资料',cast:'各人物公开资料',growth:'选中回复节选'};
 export const chainMarkup=`<details id="chain-editor"><summary>命名连接与备用模型链</summary>
- <p>连接库由本浏览器共用。顺序按当前分支保存。本版仅使用每条链的首个已启用连接，失败不会自动切换或重试。</p>
+ <p>连接库由本浏览器共用。顺序按当前分支保存。默认只用首个已启用连接。</p>
  <div id="connection-library"></div>
  <div class="dispatch-fields">
  <label>连接名称<input id="connection-name" maxlength="48" autocomplete="off"></label>
@@ -17,15 +17,17 @@ export const chainMarkup=`<details id="chain-editor"><summary>命名连接与备
  <small id="chain-status" role="status">新增连接后请保存并应用。测试仅发送固定短句。</small>
  <label class="dispatch-check"><input id="chain-enabled" type="checkbox">当前分支使用模型链</label>
  <section id="chain-plan" hidden>
+ <label class="dispatch-check"><input id="chain-automatic" type="checkbox">允许本分支的托管请求自动重试和切换备用连接</label>
+ <small>指导、纪要、行动建议、提炼和原幕演绎可将同一材料发给以下备用服务，最多合计 8 次，可能额外计费。手动工具始终只用首选。拒绝或送达不明时停止。</small>
  <label>编辑用途<select id="chain-purpose"></select></label>
  <label class="dispatch-check" id="chain-follow-label"><input id="chain-follow" type="checkbox">跟随默认链</label>
  <div id="chain-rows"></div>
  <div class="dispatch-actions"><select id="chain-pick" aria-label="选择连接"></select><button id="chain-add">加入链尾</button></div>
- <small>拖动排序或用上移、下移。额外重试 0～3 次仅保存偏好，本版不执行。</small>
+ <small>拖动排序或用上移、下移。每项可额外重试 0～3 次。限流时遵守网关冷却。</small>
  </section>
  </details>
  <section id="chain-review" hidden><strong>当前分支 · 发送范围</strong>
- <p>仅在启用或手动调用相应用途时发送。每行首项为实际接收方，后续项为备用顺序。</p>
+ <p>仅在启用或手动调用相应用途时发送。首项为首选，开启自动切换后备用服务也可能收到相同内容。</p>
  <div id="chain-preview"></div>
  <label class="dispatch-check"><input id="chain-consent" type="checkbox">我已核对各用途的内容和目标服务，同意本次路由变更</label>
  </section>`;
@@ -81,7 +83,8 @@ export function chainEditor({$,click,settings,changed,enabled,valid}){
    $('chain-review').hidden=!plan.enabled&&!original;
    const items=choices();
    $('chain-preview').replaceChildren(...Object.entries(materials).map(([key,label])=>{
-     const path=routeRows(plan,key).filter(r=>r.enabled).map(r=>describe(items.find(c=>c.id===r.id)));
+     const auto=plan.enabled&&plan.automatic&&!['polish','cast','growth'].includes(key);
+     const path=routeRows(plan,key).filter(r=>r.enabled).slice(0,auto?Infinity:1).map(r=>describe(items.find(c=>c.id===r.id)));
      const row=node('div','','chain-route');
      row.append(node('strong',purposes[key]+' · '+label),node('span',path.join(' → ')||'请启用连接'));
      return row;
@@ -147,6 +150,7 @@ export function chainEditor({$,click,settings,changed,enabled,valid}){
    else plan.chains[purpose()]=structuredClone(plan.chains.default);
    update();
  };
+ $('chain-automatic').onchange=()=>{plan.automatic=$('chain-automatic').checked;update()};
  $('chain-enabled').onchange=()=>{plan.enabled=$('chain-enabled').checked;update()};
  click('chain-add',()=>{
    const id=$('chain-pick').value;
@@ -189,6 +193,7 @@ export function chainEditor({$,click,settings,changed,enabled,valid}){
    clear();scope=id;
    library=structuredClone(settings.read()?.library??[]);
    plan=structuredClone(settings.options(id)?.plan??quickPlan());original=plan.enabled;
+   $('chain-automatic').checked=!!plan.automatic;
    $('chain-purpose').value='default';$('chain-enabled').checked=plan.enabled;
    renderLibrary();renderRows();preview();
  }

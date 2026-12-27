@@ -9,14 +9,16 @@ const labels={
  timeout:'等待超时，请先核对请求状态',transport:'请求未能启动，请检查连接',
  unknown_delivery:'送达情况不明，请核对后再决定是否重试',unknown:'调用失败，请检查连接'
 };
-const endings={success:'已完成',finished:'已结束',no_change:'无变化',cancelled:'已取消',stale:'已失效'};
-const stages={queued:'排队中',reserved:'已预约',sent:'正在等待响应',pending:'已收到响应，等待来源核验',settled:'调用完成'};
+const endings={conflict:'其他页面正在处理本次请求',success:'已完成',finished:'已结束',no_change:'无变化',cancelled:'已取消',stale:'已失效'};
+const stages={retrying:'等待重试',switching:'正在切换备用连接',queued:'排队中',reserved:'已预约',sent:'正在等待响应',pending:'已收到响应，等待来源核验',settled:'调用完成'};
 function describe(event){
  return (purposes[event.purpose]||'辅助任务')+' · '+(event.fallbackUsed?'已返回本地资料':
+   event.stage==='retrying'||event.stage==='switching'?stages[event.stage]:
+   event.backupUsed&&!event.errorClass&&!['cancelled','stale'].includes(event.outcome)?'备用连接 · '+(endings[event.outcome]||stages[event.stage]):
    labels[event.errorClass]||endings[event.outcome]||stages[event.stage]);
 }
 function details(event){
- return [event.started?'已启动请求':event.sent?'已进入发送阶段':'尚未发送',event.elapsedMs+' ms',
+ return [event.maxAttempts>1&&('尝试 '+event.attempt+'/'+event.maxAttempts),event.backupUsed&&'已切换备用',event.started?'已启动请求':event.sent?'已进入发送阶段':'尚未发送',event.elapsedMs+' ms',
    event.httpStatus&&'HTTP '+event.httpStatus,event.upstreamStatus&&'上游 '+event.upstreamStatus,
    event.providerCode,event.upstreamCode,event.errorClass,
    event.retryAt&&'冷却至 '+new Date(event.retryAt).toLocaleTimeString()].filter(Boolean).join(' · ');
@@ -62,14 +64,15 @@ export function callNotices(api){
    if(!event.managed)return;
    const id=event.ticketId;
    const ended=event.stage==='settled';
-   const silent=event.handled||['cancelled','stale'].includes(event.outcome);
+   const silent=event.handled||['cancelled','stale','conflict'].includes(event.outcome);
    const failure=ended&&event.errorClass&&!event.fallbackUsed&&!silent;
    if(failure){
      failures.set(id,event);
      while(failures.size>256)failures.delete(failures.keys().next().value);
    }else failures.delete(id);
    if(failures.size)return show(failures.values().next().value,true);
-   if(silent||mode!=='verbose'&&(!event.fallbackUsed||mode==='failures')){
+   const degraded=event.fallbackUsed||event.backupUsed||event.stage==='switching'||event.stage==='retrying'||event.attempt>1;
+   if(silent||mode!=='verbose'&&(!degraded||mode==='failures')){
      if(active===id)hide();
      return;
    }

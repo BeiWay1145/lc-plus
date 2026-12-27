@@ -4,7 +4,7 @@
   "requires": [],
   "optional": [],
   "js": "entry.js",
-  "version": "0.26.1",
+  "version": "0.26.2",
   "hooks": {
     "enable": "enable",
     "disable": "disable",

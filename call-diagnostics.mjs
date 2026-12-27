@@ -30,7 +30,8 @@ export async function serviceError(response){
  const upstreamStatus=rejected&&/\b403\b/.test(code)?403:null;
  const providerCode=rejected&&/\b4011\b/.test(code)?'4011':null;
  const errorClass=safety?'safety_refusal':rejected||[401,403].includes(status)?'provider_rejected':
-   status===408||status===504?'timeout':status>=500?'service_error':'invalid_request';
+   status===408||status===504?'timeout':upstreamCode==='INVALID_REQUEST'||upstreamCode==='MODEL_NOT_FOUND'?'invalid_request':
+   status===429?'rate_limited':status>=500?'service_error':'invalid_request';
  return Object.assign(Error('model request failed'),{status,errorClass,upstreamStatus,providerCode,upstreamCode,usage});
 }
 
@@ -51,7 +52,7 @@ export function createCallFeed(receipts){
  function summary(r){
    if(!r)return null;
    const ended=r.stage==='settled';
-   return {ticketId:r.id,purpose:r.purpose,stage:r.stage,attempt:r.sent?1:0,maxAttempts:1,
+   return {ticketId:r.id,purpose:r.purpose,stage:r.stage,attempt:r.attempt??(r.sent?1:0),maxAttempts:r.maxAttempts??1,backupUsed:!!r.backupUsed,
      elapsedMs:Math.max(0,(r.endedAt??Date.now())-r.createdAt),sent:r.sent,started:r.started,
      outcome:ended?r.status:null,errorClass:r.errorClass??null,httpStatus:r.httpStatus??null,
      upstreamStatus:r.upstreamStatus??null,providerCode:r.providerCode??null,upstreamCode:r.upstreamCode??null,
