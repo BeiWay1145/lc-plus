@@ -48,7 +48,7 @@ export function createCast(guidance){
      check(current()&&rows.some(x=>x.m&&!x.m.locked),'请先预览可用资料');
      if(pending)return;
      const ctrl=pending=new AbortController();
-     const {endpoint,model,key}=manualModel();
+     const {endpoint,model,key}=manualModel('cast');
      guidance.clear();show([]);
      const out=[];let failed=0;
      try{

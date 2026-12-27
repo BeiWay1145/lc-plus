@@ -1,3 +1,4 @@
+import {chainEditor,chainMarkup} from './chain-editor.mjs';
 import {callNotices} from './call-notice.mjs';
 import {serviceError} from './call-diagnostics.mjs';
 import {modelSettings,probe,endpoint} from './model-settings.mjs';
@@ -32,6 +33,11 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const id=binding(head.scope)?.id;
    return id&&id===visibleBinding()?.id?id:null;
  }
+ const scopeKey=()=>room()??visibleBinding()?.id??(target()?JSON.stringify(['manual',target()]):null);
+ function missingKey(room,purpose){
+   const c=settings.selected(room,purpose);
+   return !!c?.needsKey&&!c.key;
+ }
  function modelStatus(){
    const id=room(),seen=visibleBinding(),saved=settings.read();
    const flags=seen&&settings.options(seen.id);
@@ -39,7 +45,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    for(const k of ['guidance','context','extract','batch','extractContext'])preferences[k]=!!flags?.[k];
    const state=!id?(seen?'waiting':'unbound'):!enabled?'disabled':
      !flags&&settings.options(seen.legacy)?'legacy':
-     saved?.needsKey&&!saved.key?'missing_key':
+     (flags?.guidance&&missingKey(id,flags.purpose)||flags?.extract&&missingKey(id,'extract')||!flags?.guidance&&!flags?.extract&&saved?.needsKey&&!saved.key)?'missing_key':
      !flags?.guidance&&!flags?.extract?'off':
      (flags.guidance&&!usable()||flags.extract&&!canExtract()||flags.batch&&!extract?.batchId)?'waiting':'ready';
    const labels={waiting:'等待同步',unbound:'未绑定',disabled:'已禁止',legacy:'需确认分支',missing_key:'待补密钥',off:'未启用',ready:'已启用'};
@@ -49,30 +55,36 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    check(!get?.()?.isGenerating?.(),'请等待生成结束');
    const id=room();
    check(id||(!visibleBinding()&&!input.guidance&&!input.extract),'请先同步当前角色卡');
-   settings.save(input,id);
+   settings.save(input,id??scopeKey());
    revokeScene();
    activate();
  }
  function activate(){
-   const s=ledger.state().scope,id=room(),v=settings.options(id),saved=settings.read();
-   if(!enabled||!v||!head||next||head.chat!==target()||!ledger.matches(head.scope)||saved.needsKey&&!saved.key)return;
-   const base={...settings.connection(),scope:s,target:target(),room:id,chat:true,duration:'saved',viewKey:ledger.viewKey()};
-   const same=g=>g&&g.room===id&&g.url===base.url&&g.model===base.model&&g.key===base.key;
-   if(!v.guidance||!same(grant)||grant.context!==v.context||grant.purpose!==v.purpose){
-     if(grant)clearGrant('changed');
-     if(v.guidance)grant={...base,id:crypto.randomUUID(),active:true,purpose:v.purpose,context:v.context};
+   const s=ledger.state().scope,id=room(),v=settings.options(id);
+   if(!enabled||!v||!head||next||head.chat!==target()||!ledger.matches(head.scope))return;
+   const base={scope:s,target:target(),room:id,chat:true,duration:'saved',viewKey:ledger.viewKey()};
+   function route(purpose){
+     if(missingKey(id,purpose))return null;
+     return {...base,...settings.connection(id,purpose),connectionId:settings.selected(id,purpose).id??'quick'};
    }
-   if(!v.extract||!same(extract)||extract.context!==v.extractContext){
+   const same=(g,c)=>g&&c&&g.room===id&&g.url===c.url&&g.model===c.model&&g.key===c.key&&g.connectionId===c.connectionId;
+   const guide=v.guidance&&route(v.purpose),extraction=v.extract&&route('extract');
+   if(!same(grant,guide)||grant.context!==v.context||grant.purpose!==v.purpose){
+     if(grant)clearGrant('changed');
+     if(guide)grant={...guide,id:crypto.randomUUID(),active:true,purpose:v.purpose,context:v.context};
+   }
+   if(!same(extract,extraction)||extract.context!==v.extractContext){
      if(extract)clearExtract('changed');
-     if(v.extract)extract={...base,id:crypto.randomUUID(),batchId:null,context:v.extractContext};
+     if(extraction)extract={...extraction,id:crypto.randomUUID(),batchId:null,context:v.extractContext};
    }
    if(extract&&v.batch&&!extract.batchId)extract.batchId=crypto.randomUUID();
    if(extract&&!v.batch&&extract.batchId)dropBatch();
    renderState?.();
  }
- function manualModel(){
+ function manualModel(purpose='default'){
    check(enabled,'已禁止外发');
-   const {url,model,key}=settings.connection();
+   check(!visibleBinding()||room(),'请等待角色卡同步');
+   const {url,model,key}=settings.connection(scopeKey(),purpose);
    return {endpoint:url,model,key};
  }
  const extractionJob=Symbol('managed-extraction');
@@ -321,19 +333,19 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose]+'已启用 · '+grant.model+(grant.context?' · 含公开摘要':'')):reasons[grantReason()];
- const capabilities=()=>({callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
+ const capabilities=()=>({modelChains:1,automaticFailover:false,callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
    batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
    extractGrantUntil:null,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
  const notices=callNotices({...pool.feed.api,callReceipts:pool.callReceipts});
- let probeController,stopStats;
- const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null;stopStats?.();probeController?.abort()},name:'模型设置',render({content,$,click,feedback,refreshSignals,valid:current}){
+ let probeController,stopStats,editor;
+ const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null;editor?.stop();editor=null;stopStats?.();probeController?.abort()},name:'模型设置',render({content,$,click,feedback,refreshSignals,valid:current}){
    const stats=pool.stats();
    let bound,view;
    content.innerHTML=`<section class="dispatch">
    <h2 id="remote-grant-heading" tabindex="-1">模型设置</h2>
-   <p>所有辅助任务共用这一连接。不会修改酒馆正文模型。更换接口会清除其他聊天和分支的自动调用设置。</p>
+   <p>默认使用快捷连接，可在下方为不同用途指定其他模型。不会修改酒馆正文模型。更换接口会清除其他聊天和分支的自动调用设置。</p>
    <div class="dispatch-fields dispatch-connection">
    <label>接口地址<input type="url" id="remote-url" placeholder="https://…/v1" autocomplete="off" spellcheck="false"></label>
    <label>密钥（可空）<input type="password" id="remote-key" autocomplete="off"></label>
@@ -353,6 +365,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <label class="dispatch-check"><input id="enable-extract" type="checkbox">事实提炼 · 输入与完整回复</label>
    <label class="dispatch-check"><input id="extract-batch" type="checkbox">合并 1～4 轮</label>
    <label class="dispatch-check"><input id="extract-context" type="checkbox">附带前情与已办摘要</label></div>
+   ${chainMarkup}
    <div class="dispatch-actions"><button class="primary" id="model-save">保存并应用</button><button id="model-disable">停用本分支自动调用</button></div>
    <div id="remote-state" class="note" role="status"></div>
    <details><summary>更多选项</summary>
@@ -379,10 +392,12 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const status=text=>{$('model-status').textContent=text};
    const fields={guidance:'enable-guidance',context:'remote-context',extract:'enable-extract',batch:'extract-batch',extractContext:'extract-context'};
    let reuse=false,missing=false;
+   editor=chainEditor({$,click,settings,changed,enabled:()=>enabled,valid:current});
    function options(force=true){
      const live=modelStatus(),seen=visibleBinding();
      bound=room();
      const flags=seen&&settings.options(seen.id);
+     editor.load(scopeKey());
      const nextView=JSON.stringify([seen?.id,live.state,live.preferences,flags?.purpose]);
      if(force||nextView!==view){
        if(view&&view!==nextView)probeController?.abort();
@@ -400,14 +415,18 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
        waiting:'等待角色卡重新同步 · 已保存的选择保持不变，暂不发送。',
        unbound:'角色卡尚未绑定，可以先保存连接。同步后再选择自动功能。',
        disabled:'模块设置已禁止外发，已保存的选择仍保留。',
-       missing_key:'密钥未记住，请补填密钥并保存。已保存的用途仍保留。',
+       missing_key:'部分连接需要补填密钥，详见发送范围。其余连接仍可用。',
        legacy:'旧版设置缺少分支标识，请为当前分支重新选择用途并保存一次。',
        off:'当前分支未启用自动调用。选择用途并保存后持续生效。',
        ready:'当前分支已同步 · 自动调用已就绪。'
      };
      $('model-runtime').textContent=descriptions[live.state];
      const saved=settings.read();
-     $('model-detail').textContent=(saved?'已保存的服务 · '+new URL(saved.url).origin+' · '+saved.model:'尚未保存模型连接')+
+     const describe=purpose=>{
+       const c=settings.selected(scopeKey(),purpose);
+       return c?(c.name||'快捷连接')+' · '+new URL(c.url).origin+' · '+c.model+(c.needsKey&&!c.key?'（待补密钥）':''):'未设置';
+     };
+     $('model-detail').textContent=(saved?'指导通道 · '+describe(flags?.purpose??'guidance')+' ｜ 提炼 · '+describe('extract'):'尚未保存模型连接')+
        (live.state==='waiting'?' · 当前快照尚未核验，旧票不能用于新请求。':'');
    }
    function fill(){
@@ -417,11 +436,11 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      reuse=!!saved?.key;missing=!!saved?.needsKey&&!reuse;$('remote-key').value='';
      $('remote-key').placeholder=reuse?'已设置，留空沿用':saved?.needsKey?'需重新填写':'可留空';
      if(saved?.needsKey&&!reuse)status('密钥未记住，请重新填写并保存。');
-     options();dependents();
+     editor.load(scopeKey(),true);options();dependents();
    }
    fill();
    function clearKey(){reuse=missing=false;$('remote-key').value='';$('remote-key').placeholder='可留空'}
-   function changed(){probeController?.abort();status('有未保存的修改')}
+   function changed(){probeController?.abort();editor.preview();status('有未保存的修改')}
    function discardModels(){$('model-options').replaceChildren();$('available-models').hidden=true}
    $('remote-url').oninput=()=>{clearKey();discardModels();changed()};
    $('model-options').onchange=()=>{if($('model-options').value){$('remote-model').value=$('model-options').value;changed()}};
@@ -455,7 +474,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
          $('model-options').replaceChildren(new Option('选择模型',''),...models.map(id=>new Option(id,id)));
          if(!$('remote-model').value)$('remote-model').value=models[0];
          $('model-options').value=models.includes($('remote-model').value)?$('remote-model').value:'';
-         status('已获取 '+models.length+' 个模型，可在模型框中选择或输入');
+         editor.preview();status('已获取 '+models.length+' 个模型，可在模型框中选择或输入');
        }else status('测试成功，已收到模型回复');
      }catch(e){
        if(ctrl===probeController&&content.isConnected&&(!ctrl.signal.aborted||ctrl.signal.reason==='timeout'))
@@ -469,9 +488,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      check(values.extract||!values.batch&&!values.extractContext,'请先开启事实提炼');
      check(values.guidance||!values.context,'请先开启人物演绎指导');
      const v=read();
-     check(!settings.read()?.needsKey||settings.read().url!==v.url||v.key||!missing,'请重新填写密钥或明确清除');
+     v.needsKey=missing&&!v.key;
      probeController?.abort();
-     configure({...v,...values,purpose:$('remote-purpose').value,remember:$('remember-key').checked});
+     configure({...v,...values,...editor.values(),purpose:$('remote-purpose').value,remember:$('remember-key').checked});
      fill();refresh();status(enabled?'已保存并应用':'已保存，模块设置已禁止外发');
    });
    click('model-disable',()=>{
@@ -516,11 +535,12 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    click('scene-revoke',revokeScene);
    click('scene-grant',()=>{
      check(enabled&&target()&&window.LCPlus?.capabilities().sceneOmission,'当前聊天或 LC 接口不可用');
-     const connection=settings.connection();
+     check(!visibleBinding()||room(),'请等待角色卡同步');
+     const connection=settings.connection(scopeKey(),'scene');
      revokeScene();scenePermit={id:crypto.randomUUID(),...connection,target:target()};armStop();refresh();
    });
  }};
- return {plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){probeController?.abort();revokeScene();clearGrant('disabled')}},
+ return {plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){editor?.stop();probeController?.abort();revokeScene();clearGrant('disabled')}},
    api:{...pool.feed.api,submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);

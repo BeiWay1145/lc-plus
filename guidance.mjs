@@ -131,7 +131,7 @@ export function createGuidance(get,version){
 
      report('调用中…');display('');
      try{
-       const text=await suggest({...manualModel(),text:draft.input,signal:ctrl.signal});
+       const text=await suggest({...manualModel('polish'),text:draft.input,signal:ctrl.signal});
        if(current()&&ticket===seq&&pending===ctrl&&!ctrl.signal.aborted){
          display(text?draft.text.split('\n')[0]+'\n'+text:'',!!text);report(text?'请核对建议':'无变化');
        }

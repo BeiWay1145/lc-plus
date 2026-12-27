@@ -89,3 +89,20 @@
 
 #lcp-book #model-options {width:100%;min-width:0;max-width:100%}
 #lcp-book #model-status {overflow-wrap:anywhere;color:var(--quiet)}
+
+#lcp-book #chain-editor,#lcp-book #chain-plan,#lcp-book #chain-review{min-width:0;overflow-wrap:anywhere}
+#lcp-book #chain-plan:not([hidden]),#lcp-book #chain-review:not([hidden]){display:grid;gap:10px;padding:12px;background:var(--alt);border:1px solid var(--line);border-radius:8px}
+#lcp-book #chain-plan,#lcp-book #chain-review{grid-template-columns:minmax(0,1fr)}
+#lcp-book #chain-editor[open]{grid-template-columns:minmax(0,1fr)}
+#lcp-book :is(.chain-row,.chain-connection,.chain-route){padding:8px 0;border-bottom:1px solid var(--line);gap:6px}
+#lcp-book .chain-row label,#lcp-book .chain-connection span{flex:1 1 140px;overflow-wrap:anywhere;min-width:0}
+#lcp-book .chain-row[draggable=true] label{cursor:grab}
+#lcp-book .chain-route span{display:block;font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
+#lcp-book .chain-route strong{font-size:14px}
+#lcp-book .chain-row :is(button,select){font-size:13px;padding-inline:8px}
+#lcp-book #chain-pick{flex:1 1 130px;min-width:0}
+#lcp-book #chain-editor select{max-width:100%}
+@media(max-width:540px){
+ #lcp-book .chain-row label,#lcp-book .chain-connection span{flex-basis:100%}
+ #lcp-book .chain-row :is(button,select){flex:1 1 auto;min-height:40px;padding-inline:5px}
+}

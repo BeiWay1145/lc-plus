@@ -103,7 +103,7 @@ export function createProposals(){
 
      status('分析中…');
      try{
-       const value=await complete({...manualModel(),text:draft.text,signal:ctrl.signal},task,2048);
+       const value=await complete({...manualModel('growth'),text:draft.text,signal:ctrl.signal},task,2048);
        const rows=parseProposals(value,draft.reply).map(p=>({...p,state:'pending'}));
        if(!current()||pending!==ctrl||ctrl.signal.aborted||(await anchor(c)).proof!==src.proof||pending!==ctrl)return;
        await save({...b,reviews:[...reviews.slice(-99),{proof:src.proof,actor:draft.person.id,version:draft.person.version,rows}]},'分析完成，尚未写入经历');
