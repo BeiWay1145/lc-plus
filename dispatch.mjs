@@ -1,3 +1,5 @@
+import {callNotices} from './call-notice.mjs';
+import {serviceError} from './call-diagnostics.mjs';
 import {modelSettings,probe,endpoint} from './model-settings.mjs';
 import {batchLimits,turnDigest,prepareBatch,batchInstruction,batchResult} from './batch.mjs';
 import {instruction} from './acting.mjs';
@@ -226,11 +228,16 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      const delay=r.headers.get('retry-after');
      throw Object.assign(Error('限流'),{status:429,retryAfterSource:'header',retryAfterMs:delay&&(/^\d+$/.test(delay)?Number(delay)*1000:Date.parse(delay)-Date.now())});
    }
-   check(r.ok,'调用失败');
-   const data=await r.json(),choice=data.choices?.[0],textOut=choice?.message?.content;
-   const finishReason=choice?.finish_reason,detail={usage:data.usage,finish_reason:finishReason};
+   if(!r.ok)throw await serviceError(r);
+   let data;
+   try{data=await r.json()}catch(e){
+     throw Object.assign(Error('response unreadable'),{status:r.status,errorClass:e instanceof SyntaxError?'invalid_output':'unknown_delivery'});
+   }
+   const choice=data?.choices?.[0],textOut=choice?.message?.content;
+   const finishReason=choice?.finish_reason,detail={httpStatus:r.status,usage:data?.usage,finish_reason:finishReason};
+   if(choice?.message?.refusal)return {...detail,finish_reason:'content_filter'};
    if(finishReason&&finishReason!=='stop')return detail;
-   if(typeof textOut!=='string')throw Object.assign(Error('响应无效'),detail);
+   if(typeof textOut!=='string')throw Object.assign(Error('响应无效'),detail,{errorClass:'invalid_output',status:r.status});
    if(managed){
      if(finishReason!=='stop'||typeof textOut!=='string'||textOut.length>65536)return detail;
      try{
@@ -314,13 +321,14 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose]+'已启用 · '+grant.model+(grant.context?' · 含公开摘要':'')):reasons[grantReason()];
- const capabilities=()=>({modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
+ const capabilities=()=>({callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
    batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
    extractGrantUntil:null,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
- let probeController;
- const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null;probeController?.abort()},name:'模型设置',render({content,$,click,feedback,refreshSignals,valid:current}){
+ const notices=callNotices({...pool.feed.api,callReceipts:pool.callReceipts});
+ let probeController,stopStats;
+ const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null;stopStats?.();probeController?.abort()},name:'模型设置',render({content,$,click,feedback,refreshSignals,valid:current}){
    const stats=pool.stats();
    let bound,view;
    content.innerHTML=`<section class="dispatch">
@@ -355,6 +363,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <p>仅处理自动检索的原幕，需 LC 允许省略。演绎会将首条原幕全文发送给已保存的模型，成功后申请省略。本局替代只使用本地公开约束。</p>
    <div class="dispatch-actions"><button id="scene-grant">发送下一轮原幕做演绎</button><button id="canon-grant">下一轮使用本局替代</button><button id="scene-revoke">取消</button></div>
    <small id="scene-state"></small></details>
+   <label>托管任务提示<select id="call-notify"><option value="failures">仅失败</option><option value="normal">降级与失败</option><option value="verbose">详细过程</option></select></label>
+   <small>立即生效。提示不写入聊天，关闭提示不会重发请求。</small>
+   <details><summary>本页最近 8 次托管调用</summary><ul id="call-recent"></ul></details>
    <details><summary>共享额度与调用统计</summary>
    <p>处理中 ${stats.active}　排队 ${stats.queued}　${stats.cooldown>Date.now()?'冷却剩余 '+Math.ceil((stats.cooldown-Date.now())/1000)+' 秒 · '+({header:'响应头',reported:'调用方回报',default:'未取得有效响应头，采用默认值'}[stats.retryAfterSource]||'额度窗口'):''}</p>
    <div class="dispatch-fields">
@@ -364,6 +375,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <div class="dispatch-actions"><button id="pool-save">应用本页限额</button><button id="call-stats-refresh">刷新统计</button></div>
    <p>仅统计主动提交或预约的辅助任务。卡侧实发优先采用发送回报，缺报时按已确认发送且结算的票据计数。刷新页面会清除额度计数。</p>
    <ul id="call-stats"></ul></details></section>`;
+   notices.mount($('call-notify'));
    const status=text=>{$('model-status').textContent=text};
    const fields={guidance:'enable-guidance',context:'remote-context',extract:'enable-extract',batch:'extract-batch',extractContext:'extract-context'};
    let reuse=false,missing=false;
@@ -472,6 +484,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      probeController?.abort();discardModels();settings.forget();revokeScene();clearGrant('reset');fill();refresh();status('已删除');
    });
    function refreshStats(){
+     if($('call-recent'))notices.recent($('call-recent'));
      const kinds={guidance:'表演指导',extract:'提取',review:'复核',other:'其他'};
      const list=$('call-stats');if(!list)return;
      list.replaceChildren(...Object.entries(pool.callStats()).map(([kind,s])=>{
@@ -493,6 +506,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      refreshStats();
    };
    refresh();
+   stopStats?.();stopStats=pool.feed.api.subscribeCalls(refreshStats);
    if($('call-stats-refresh'))click('call-stats-refresh',refreshStats);
    click('pool-save',()=>{pool.configure({rpm:+$('rpm').value,concurrency:+$('concurrent').value,tpm:+$('tpm').value});feedback('限额已更新')});
    click('canon-grant',()=>{
@@ -506,8 +520,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      revokeScene();scenePermit={id:crypto.randomUUID(),...connection,target:target()};armStop();refresh();
    });
  }};
- return {plugin,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){probeController?.abort();revokeScene();clearGrant('disabled')}},
-   api:{submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
+ return {plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){probeController?.abort();revokeScene();clearGrant('disabled')}},
+   api:{...pool.feed.api,submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);
      if(j.followPath===true){

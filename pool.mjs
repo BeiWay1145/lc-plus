@@ -1,10 +1,11 @@
+import {createCallFeed,diagnosis} from './call-diagnostics.mjs';
 const tokenFields=['prompt_tokens','completion_tokens','total_tokens'];
 const callKinds=['guidance','extract','review','other'];
 const finishReasons=new Set(['stop','length','tool_calls','content_filter','function_call','max_tokens']);
 const receiptLimit=256;
 
 export function refused(status){
- const result=Promise.resolve({status,stage:'queued',sent:false,usage:null});
+ const result=Promise.resolve({status,stage:'queued',sent:false,usage:null,...diagnosis(status,{started:false})});
  return {id:null,status,result,settled:result,cancel(){}};
 }
 export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
@@ -12,6 +13,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
  let cooldown=0,wake,retryAfterSource=null;
  const blocked=refused,history=new Map();
  const receipts=new Map();
+ const feed=createCallFeed(receipts);
  // A logical result can be stale while its external HTTP request still owns a slot.
  const following=new Map(),late=new Map();
  const totals=Object.fromEntries(callKinds.map(kind=>[kind,{
@@ -32,7 +34,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    const r=x.receipt,counts=totals[r.kind];
    Object.assign(r,{stage:'sent',status:'sent',sent:true,started});
    counts.sent++;
-   if(started===null)counts.startedUnknown++;
+   if(started===null){counts.startedUnknown++;feed.emit(r)}
  }
  function markStarted(x,started){
    const r=x.receipt,counts=totals[r.kind];
@@ -41,6 +43,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(r.started===true)counts.started--;
    if(started)counts.started++;
    r.started=started;
+   if(r.stage==='sent')feed.emit(r);
  }
  const state=x=>({status:x.ticket.status,stage:x.sent?'sent':x.cost?'reserved':'queued',sent:!!x.sent,usage:null,retryAt:null});
  function ticketState(id){
@@ -57,7 +60,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    return {retryAt:cooldown,retryAfterSource};
  }
  function limited(x,delay,actual,source,details){
-   return done(x,'rate_limited',{...cool(delay,source),usage:actual,finish_reason:details?.finish_reason,started:details?.started});
+   return done(x,'rate_limited',{...cool(delay,source),httpStatus:429,usage:actual,finish_reason:details?.finish_reason,started:details?.started});
  }
  function usageOf(raw){
    const data={};
@@ -126,8 +129,11 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(x.follow&&x.sent&&!x.networkDone)detach(x);
    if(!['success','no_change','finished'].includes(status))x.control.abort();
    x.ticket.status=status;
-   const meta={...state(x),usage:r.usage,retryAt:value.retryAt??null,...(value.retryAfterSource?{retryAfterSource:value.retryAfterSource}:{})};
-   Object.assign(r,{status,stage:'settled',endedAt:Date.now()});
+   const diagnostics=diagnosis(status,r,value);
+   const endedAt=Date.now();
+   const meta={...state(x),...diagnostics,elapsedMs:Math.max(0,endedAt-r.createdAt),ticketId:x.id,usage:r.usage,retryAt:value.retryAt??null,...(value.retryAfterSource?{retryAfterSource:value.retryAfterSource}:{})};
+   Object.assign(r,diagnostics,{status,stage:'settled',endedAt,retryAt:meta.retryAt});
+   feed.emit(r);
    counts.settled++;counts.terminal[status]++;
    history.set(x.id,meta);
    if(history.size>256)history.delete(history.keys().next().value);
@@ -147,14 +153,15 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
        return;
      }
      x.networkDone=true;
-     const detail={usage:value?.usage,finish_reason:value?.finish_reason};
+     const detail={usage:value?.usage,finish_reason:value?.finish_reason,httpStatus:value?.httpStatus,
+       errorClass:value?.finish_reason==='content_filter'?'safety_refusal':'invalid_output'};
      if(!x.paused&&!valid(x.job))return done(x,'stale',detail);
      if(x.follow){
        if(Date.now()>=x.job.deadlineMs)return done(x,'timeout',detail);
        if(!value?.data)return done(x,'failed',detail);
        const output={...detail,data:value.data};
        if(x.paused){
-         x.pending=output;x.ticket.status='pending';release(x.id);return;
+         x.pending=output;x.ticket.status='pending';x.receipt.stage='pending';feed.emit(x.receipt);release(x.id);return;
        }
        return done(x,'success',output);
      }
@@ -169,9 +176,14 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
        return;
      }
      x.networkDone=true;
+     if(!x.paused&&!valid(x.job)){
+       if(e?.status===429)cool(e.retryAfterMs,e.retryAfterSource);
+       return done(x,'stale',{usage:e?.usage});
+     }
      if(e?.status===429){
        limited(x,e.retryAfterMs,e.usage,e.retryAfterSource);
-     }else done(x,'failed',{usage:e?.usage,finish_reason:e?.finish_reason});
+     }else done(x,'failed',{usage:e?.usage,finish_reason:e?.finish_reason,httpStatus:e?.status,
+       errorClass:e?.errorClass,upstreamStatus:e?.upstreamStatus,providerCode:e?.providerCode,upstreamCode:e?.upstreamCode});
    }
  }
  function pump(){
@@ -195,7 +207,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      x.ticket.status=x.reserve?'reserved':'sent';
      Object.assign(x.receipt,{stage:'reserved',status:'reserved',reserved:true});
      totals[x.receipt.kind].reserved++;
-     if(x.reserve)x.resolve({status:'reserved',id:x.id,expiresAt:j.deadlineMs});
+     if(x.reserve){feed.emit(x.receipt);x.resolve({status:'reserved',id:x.id,expiresAt:j.deadlineMs})}
      else{markSent(x,false);if(x.follow)following.set(x.id,x);send(x)}
    }
  }
@@ -214,7 +226,8 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    if(tpm&&tokens>tpm)return blocked('rate_limited');
    const job={...j,scope:structuredClone(j.scope)};
    const kind=follow?'extract':reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
-   const receipt={id,kind,stage:'queued',status:'queued',reserved:false,sent:false,started:false,
+   const purpose=['guidance','summary','action','extract','review'].includes(j.purpose)?j.purpose:kind;
+   const receipt={id,kind,purpose,managed:!reserve,stage:'queued',status:'queued',reserved:false,sent:false,started:false,
      finishReason:null,usage:null,missingUsage:[...tokenFields],createdAt:Date.now(),endedAt:null,adopted:null};
    if(follow&&j.batchSources)receipt.batchSize=j.batchSources.length;
    receipts.set(id,receipt);
@@ -227,7 +240,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
    x.ticket={id,status:'queued',result,settled,cancel:x.abort};
    x.timer=setTimeout(()=>done(x,'timeout'),Math.min(2147483647,j.deadlineMs-Date.now()));
    j.signal?.addEventListener('abort',x.abort,{once:true});
-   recent.set(key,x);queue.push(x);queueMicrotask(pump);
+   recent.set(key,x);queue.push(x);feed.emit(receipt);queueMicrotask(pump);
    return x.ticket;
  }
  function report(id,phase,actual){
@@ -253,7 +266,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      x.networkDone=true;
      const data={usage:usageOf(actual),finish_reason:actual?.finish_reason,started:actual?.started};
      if(x.paused&&phase==='finished'){
-       x.pending=data;x.ticket.status='pending';release(id);
+       x.pending=data;x.ticket.status='pending';x.receipt.stage='pending';feed.emit(x.receipt);release(id);
        return state(x);
      }
      return done(x,phase,data);
@@ -284,7 +297,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,run}={}){
      else if(x.pending)done(x,x.reserve?'finished':'success');
    }
  }
- return {submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,resume,configure,revoke,
+ return {feed,submit:(j,input)=>enqueue(j,input,false),reserve:j=>enqueue(j,null,true),report,ticketState,invalidate,resume,configure,revoke,
    callReceipts,callStats:()=>structuredClone(totals),
    stats:()=>({rpm,tpm,concurrency,active:active.size,queued:queue.filter(x=>!x.finished).length,cooldown,retryAfterSource:cooldown>Date.now()?retryAfterSource:null})};
 }

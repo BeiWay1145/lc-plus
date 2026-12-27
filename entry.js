@@ -62,7 +62,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
    if(r.status==='applied')dispatch.onSync(s);
    return r;
  },
- capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.25.1',unifiedModel:1,perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
+ capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.26.0',unifiedModel:1,perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
 let activeOwner;
 function readContext(route){
  if(prompts.blocked()||!runtime.api.effectiveSettings().scene||!['normal','swipe','regenerate'].includes(route.generationType))return null;
@@ -92,6 +92,7 @@ for(const name of ['CHAT_CHANGED','CHAT_RENAMED','CHAT_CREATED','MESSAGE_SWIPED'
      if(overlap)guidance.clear();
    }
    if(['CHAT_CHANGED','CHAT_CREATED','CHAT_RENAMED'].includes(name)){
+     dispatch.notices.reset();
      const panel=document.getElementById('lcp-book');
      if(!panel?.dataset.forking)panel?.close();
    }
@@ -138,7 +139,7 @@ let started=false;
 export function enable(){
  if(started)return;
  started=true;
- window.LCPlus=api;runtime.changed();
+ window.LCPlus=api;runtime.changed();dispatch.notices.start();
  removeBook=mountBook(get,()=>historyVersion,[habitat,memory,guidance.plugin,proposals,cast,dispatch.plugin,runtime.review,runtime.controls],{openStudio,manualModel:dispatch.manualModel});
  window.addEventListener('storage',onStorage);
  for(const [key,fn] of listeners)c.eventSource.on(key,fn);
@@ -147,7 +148,7 @@ export function enable(){
  attach();
 }
 export function disable(){
- removeBook?.();removeBook=null;
+ dispatch.notices.dispose();removeBook?.();removeBook=null;
  prompts.clear();runtime.revokeTurns();dispatch.setEnabled(false);ledger.invalidate();if(window.LCPlus===api)delete window.LCPlus;
  started=false;
  window.removeEventListener('storage',onStorage);

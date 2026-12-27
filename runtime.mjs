@@ -240,13 +240,15 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    match={matchedPeople:matchedActors.size,matchedSources:refs.length,
      selection:ranked.map(({id,basis})=>({id,basis}))};
    const pins=!personal&&q.keyFacts===true&&owner!=='none'?ledger.selectedFacts(s,refs,focus,q.asOf,audience):[];
-   let text=texts.join('\n'),mode='local',fallbackReason=null;
+   let callId=null,text=texts.join('\n'),mode='local',fallbackReason=null;
    const input=makeInput(text,context);
    if(q.grantId&&!settings.remote){mode='local_fallback';fallbackReason='remote_disabled'}
    if(q.grantId&&owner!=='none'&&settings.remote&&dispatch.api.submit){
      const t=dispatch.api.submit({scope:s,task:'guidance',purpose:'guidance',poolId:'default',priority:80,grantId:q.grantId,
        estimatedInputTokens:input.length+180,expectedOutputTokens:512,signal:q.signal,deadlineMs:q.deadlineMs??Date.now()+12000,
        idempotencyKey:turn},input);
+     callId=t.id??null;
+     if(callId)match.ticketId=callId;
      const r=await t.result;
      if(interrupted())return none(interrupted());
      if(guardFailure())return none('stale',guardFailure());
@@ -260,7 +262,10 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
      }else{mode='local_fallback';fallbackReason=r.status==='disabled'?'permit_required':r.status}
    }
    const adviceRequired=q.guidanceOnly===true||personal&&(inject||!!q.grantId)||(segmented&&owner!=='none'&&(q.grantId||inject&&q.target==='guidance'));
-   if(adviceRequired&&mode!=='remote')return none('empty',fallbackReason||'permit_required');
+   if(adviceRequired&&mode!=='remote'){
+     if(callId)dispatch.guidanceOutcome?.(callId,false,true);
+     return none('empty',fallbackReason||'permit_required');
+   }
    const details=q.keyFacts===true?fitFacts(text,pins,Math.min(q.budget??(auto?800:focus.length*900),3600)):null;
    if(details)text=details.text;
    if(inject){
@@ -273,6 +278,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
        used.add(turn);permit.left--;
      }catch{return none('unavailable')}
    }
+   if(callId&&mode==='local_fallback')dispatch.guidanceOutcome?.(callId,true,true);
    return {status:'success',reason:'matched',...match,...details,skipped,focus,mode,fallbackReason,text:owner==='none'?'':text,refs,owner};
  }
  function suggestions(s,options){

@@ -164,3 +164,19 @@
  #lcp-book .session{display:none}
  #lcp-book header nav button,#lcp-book .sub button{padding-block:6px}
 }
+
+#lcp-call-notice {
+ position:fixed;inset: max(14px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) auto auto;
+ margin:0;box-sizing:border-box;width:min(350px,calc(100vw - 28px));max-height:55dvh;overflow:auto;
+ padding:14px 16px;color:#f6efe4;background:#24221f;border:1px solid #514b42;
+ border-left:4px solid #93c6af;border-radius:10px;box-shadow:0 8px 28px #0004;
+ font:14px/1.55 system-ui,sans-serif;overflow-wrap:anywhere;z-index:10001;
+}
+#lcp-call-notice[data-severity=error]{border-left-color:#ee927d}
+#lcp-call-notice span:not(:empty){display:block;color:#d4cabb;margin-top:4px}
+#lcp-call-notice details{margin-top:8px;color:#d4cabb}
+#lcp-call-notice summary{cursor:pointer;color:#a5d7c0}
+#lcp-call-notice p{margin:4px 0;font-size:13px}
+#lcp-call-notice button{background:#39352f;color:#f6efe4;border:1px solid #625b50;border-radius:6px;padding:5px 12px;cursor:pointer;margin-top:8px}
+#lcp-call-notice button[hidden]{display:none}
+#lcp-book #call-recent li{margin-bottom:8px;overflow-wrap:anywhere}

@@ -2,13 +2,48 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.25.1 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.26.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
 - 创建、编辑和预览场景档案，按地点和动态事实调整取材。
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
+
+## v0.26.0 · 托管调用诊断与提示
+
+进入 **本局档案 → 设置 → 模型设置**，可选「仅失败」「降级与失败」（默认）或「详细过程」。默认成功静默。失败提示可展开详情，点击「知道了」仅确认提示，不会重新发送。切换聊天会收起提示。「本页最近 8 次托管调用」可回看已确认记录。提示不写入聊天、模型上下文或存档。
+
+沿用 0.25.1 的模型连接、偏好和分支隔离，升级后刷新页面即可。提示偏好保存在本浏览器。没有新增外发目的地、备用模型或自动重试。诊断覆盖 LCP 调度池，自动提示只处理托管调用，不统计酒馆正文、独立插件、模型列表、连接测试和绕过调度池的手动工具。
+
+| 观察 | 如何理解 |
+| --- | --- |
+| `provider_rejected` / `safety_refusal` | 服务拒绝或安全拒绝。检查账户与连接，不自动切换模型 |
+| `rate_limited` / `service_error` | 查看冷却时间或服务故障。排队受限也可能从未发出 |
+| `invalid_request` / `invalid_output` | 请求参数有误，或输出截断、结构无效。不能当成有效的空变化 |
+| `transport` / `unknown_delivery` | 请求未能启动，或已启动但送达不明。后者不能盲目重发 |
+| `timeout` / `cancelled` / `stale` / `disabled` | 分别表示超时、取消、来源失效和停用。取消和失效不弹失败提示 |
+
+### 卡侧接口
+
+```js
+const api = window.LCPlus;
+if (api?.capabilities?.().callDiagnostics === 1) {
+  const unsubscribe = api.subscribeCalls(event => {
+    if (event.stage !== 'settled' || event.handled) return;
+    const current = api.callStatus(event.ticketId);
+    // 只更新这张票的显示。业务提交仍由原 ticket.result 驱动。
+    // 卡侧接管提示并处理后，可调用 api.acknowledgeCall(event.ticketId)。
+  });
+  // 卸载监听时调用 unsubscribe()。
+}
+```
+
+- 查询最近 256 张票，未找到返回 null。单页内存记录，刷新清空。事件可能因指导校验、回退或确认再次更新，按 ticketId 合并。没有票号的前置拒绝直接读取 result.status 和 errorClass。
+- 摘要包含阶段、用途、耗时、发送状态、错误分类、HTTP 状态和可识别的上游码。仅提取已知码，不显示密钥、原始错误、完整地址或正文。正常业务结果仍单独通过原有接口交付。
+- `retryable` 只描述错误类别是否可能适合重试，不证明请求未送达，也不授予重发权限。`fallbackUsed` 只表示 LCP 返回了本地指导，不能证明卡侧采纳、正文保存或事实入账。
+
+[错误分类与订阅](call-diagnostics.mjs) · [提示](call-notice.mjs) · [诊断测试](tests/diagnostics.test.mjs)
 
 ## v0.25.1 · 分支偏好与自动恢复
 
@@ -171,10 +206,14 @@ if (result.status === 'success') {
 在仓库根目录运行以下命令即可复测评分、提炼调度和人物视角，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs tests/diagnostics.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。
+
+## v0.26.0 验证范围
+
+公开测试 121 项通过。隔离酒馆配合本机模拟服务验证 HTTP 422 内嵌 403、4011、U002 时的分类与脱敏、桌面和手机提示、确认后回查、正常成功静默、详细状态原位更新以及重抽失效。9 次模拟请求包含模型列表、两次固定探测和六次主动批提炼，确认或回查没有重发。未调用真实供应商，不能凭这些测试倒推历史失败原因。
 
 ## v0.25.1 验证范围
 
