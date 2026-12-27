@@ -34,7 +34,7 @@ export function shell({html,index,src,c,world,b,caps,settings}){
  <div class="signals">
  ${status('角色卡',world?'已同步':'未同步',!!world,'signal-card')}
  ${status('手工档案',b?'已绑定':'未创建',!!b,'signal-manual')}
- ${status('卡侧外发',!settings.remote?'已禁止':caps.extractGrantId?(caps.grantId?'指导与提炼':'仅提炼'):caps.grantId?'已启用':'未启用',settings.remote&&(caps.grantId||caps.extractGrantId),'signal-grant')}
+ ${status('卡侧外发',!settings.remote?'已禁止':caps.modelStatus&&caps.modelStatus.state!=='ready'?caps.modelStatus.label:caps.extractGrantId?(caps.grantId?'指导与提炼':'仅提炼'):caps.grantId?'已启用':'未启用',settings.remote&&(caps.grantId||caps.extractGrantId),'signal-grant')}
  </div>
  <p class="warning" id="signal-emergency" ${settings.emergency?'':'hidden'}>紧急停用中</p>
  <nav class="sub" aria-label="功能页">${sections.flatMap(([key,,ids])=>ids.map(id=>`<button id="tab${id}" data-page="${id}" ${key===group?'':'hidden'} ${current(index===id)}>${names[id]}</button>`)).join('')}</nav>
@@ -56,7 +56,7 @@ export function overview({html,b,world,active,settings,caps,items,guideStatus}){
  <div class="front">${landscape}<h2>本局档案</h2><div id="card-status">${html(world?'卡侧已接入 · '+world:'卡侧未同步')}${settings.emergency?' · 紧急停用中':''}</div></div>
  ${row('focus','最近取材','jump-grant','模型设置',`<div id="guide-summary">${html(guideStatus)}</div>
  ${r?`<div class="metrics">${[['命中人物',r.people],['资料来源',r.sources],['关键约定',r.keyFacts],['耗时',r.elapsedMs+' ms']].map(([key,v])=>`<div><small>${key}</small><b>${html(v)}</b></div>`).join('')}</div><small>仅显示最近一次准备结果，正文是否采用由生成模型决定。</small>`:''}
- <div class="permit-line">自动调用　<span id="grant-summary">${html(caps.grantMessage+' · 提炼 '+caps.extractGrantMessage)}</span></div>`)}
+ <div class="permit-line">自动调用　<span id="grant-summary">${html(caps.modelStatus&&caps.modelStatus.state!=='ready'?caps.modelStatus.label:caps.grantMessage+' · 提炼 '+caps.extractGrantMessage)}</span></div>`)}
  ${row('list','公开纪要','jump-history','查看纪要',recent(items.slice(0,2))||`<p>${!settings.recall?'召回已关闭，可在设置中启用。':world?'角色卡还未提交可见的公开经历。':'角色卡同步后，这里会显示最近的公开经历。'}</p>`)}
  ${row('pen','手工记录','jump-manual',b?'记录经历':'创建档案',b?recent(active.slice(-2).reverse())||'<p>尚无有效记录，可为当前候选记下已确认的事实。</p>':'<p>自行记录经历或编辑人物生境时，可创建本机档案。</p>')}
  </div>`;

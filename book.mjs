@@ -31,16 +31,15 @@ export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
      try{theme=localStorage.getItem(themeKey)}catch{theme=null}
    }
    d.classList.toggle('dark',theme==='dark');
-   const target=identity(get()),stamp=version();
-   const valid=()=>d.open&&target===identity(get())&&stamp===version()&&!get().isGenerating();
+   const target=identity(get());
+   const sameChat=()=>d.open&&target===identity(get())&&!get().isGenerating();
    let page=initial,serial=0,draftWorld;
    const $=id=>d.querySelector('#'+id);
    function feedback(msg){if($('feedback'))$('feedback').textContent=msg}
-   const guard=fn=>async(...args)=>{
+   const guarded=(valid,fn)=>async(...args)=>{
       try{check(valid(),'上下文已变化或生成中，请重新打开');await fn(...args)}
       catch(e){feedback(e.message)}
    };
-   const click=(id,fn)=>{$(id).onclick=guard(fn)};
    const go=async index=>{
      const restoreFocus=document.activeElement?.id;
      page=index;lastPage=index;
@@ -52,7 +51,11 @@ export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
    };
    const render=async(message='')=>{
      plugins.forEach(p=>p.leave?.());
-     const run=++serial,c=get();
+     const run=++serial,c=get(),stamp=version(),modelPage=page===6;
+     // Only the model panel follows a live binding. History writes keep their original stamp.
+     const valid=()=>run===serial&&sameChat()&&(modelPage||stamp===version());
+     const guard=fn=>guarded(valid,fn);
+     const click=(id,fn)=>{$(id).onclick=guard(fn)};
      let state=window.LCPlus?.state(),caps=window.LCPlus?.capabilities()??{};
      let world=caps.cardHere&&state?.status==='ready'?state.scope.worldId:'';
      const cardText=world?'卡侧已接入 · '+world:'卡侧未同步';
@@ -81,9 +84,9 @@ export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
        const grant=$('signal-grant'),card=$('signal-card');
        if(!grant||!card||!d.open)return;
        const live=api.capabilities(),effective=api.effectiveSettings(),remote=effective.remote;
-       if($('grant-summary'))$('grant-summary').textContent=live.grantMessage+' · 提炼 '+live.extractGrantMessage;
+       if($('grant-summary'))$('grant-summary').textContent=live.modelStatus?.state==='ready'?live.grantMessage+' · 提炼 '+live.extractGrantMessage:live.modelStatus?.label;
        if($('signal-emergency'))$('signal-emergency').hidden=!effective.emergency;
-       grant.textContent=!remote?'已禁止':live.extractGrantId?(live.grantId?'指导与提炼':'仅提炼'):live.grantId?'已启用':'未启用';
+       grant.textContent=!remote?'已禁止':live.modelStatus?.state!=='ready'?live.modelStatus?.label:live.extractGrantId?(live.grantId?'指导与提炼':'仅提炼'):live.grantId?'已启用':'未启用';
        grant.classList.toggle('live',!!(remote&&(live.grantId||live.extractGrantId)));
        card.textContent=live.cardHere?'已同步':'未同步';
        card.classList.toggle('live',live.cardHere);
@@ -99,7 +102,7 @@ export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
        }
      }));
      const wire=container=>container.querySelectorAll('[data-page]').forEach(btn=>{
-       btn.onclick=guard(()=>go(Number(btn.dataset.page)));
+       btn.onclick=guarded(sameChat,()=>go(Number(btn.dataset.page)));
      });
      wire(d);
      if(openStudio)click('open-studio',openStudio);
@@ -190,7 +193,7 @@ export function mountBook(get,version,plugins=[],{openStudio,manualModel}={}){
      }));
    };
    d.innerHTML='<div id="feedback">正在核对聊天…</div><button>关闭</button>';d.querySelector('button').onclick=()=>d.close();
-   document.body.append(d);d.onclose=()=>{plugins.forEach(p=>p.leave?.());d.remove()};d.showModal();guard(()=>render())();
+   document.body.append(d);d.onclose=()=>{plugins.forEach(p=>p.leave?.());d.remove()};d.showModal();guarded(sameChat,()=>render())();
  };
  launcher.onclick=()=>open();
  const dispose=()=>{launcher.remove();link.remove();document.querySelector('#lcp-book')?.close()};

@@ -3,14 +3,14 @@ import { test } from 'node:test';
 import { createLedger } from '../ledger.mjs';
 import { createDispatch } from '../dispatch.mjs';
 
-function setup(storage, chatId = 'fixture') {
+function setup(storage, chatId = 'fixture', branchId = 'main') {
   const ledger = createLedger(() => dispatch.onInvalidate());
   const context = { characterId: 0, characters: [{ avatar: 'fixture.png' }], chatId, chatMetadata: { integrity: 'fixture' } };
   const dispatch = createDispatch(ledger, () => context, { storage });
   let epoch = 0, scope;
   function bind(path, changes = {}) {
     scope = {
-      worldId: 'world', lineageId: 'line', instanceId: 'instance', branchId: 'main',
+      worldId: 'world', lineageId: 'line', instanceId: 'instance', branchId,
       messageId: 'msg' + path.length, candidateId: 'first', commitId: path.at(-1),
       parentCommitId: path.at(-2) ?? null, attemptId: 'attempt' + ++epoch,
       permissionRevision: 'p1', epoch, ...changes,
@@ -211,9 +211,9 @@ for (const branch of [true, false]) {
     const network = t.mock.method(globalThis, 'fetch', async () => response());
     env.grant('extract');
     const grantId = env.dispatch.capabilities().extractGrantId;
-    env.bind(branch ? ['root', 'a', 'b'] : ['root', 'other'],
+    env.bind(branch ? ['root', 'a'] : ['root', 'other'],
       branch ? { branchId: 'fork' } : { candidateId: 'next' })();
-    assert.ok(env.dispatch.capabilities().extractGrantId);
+    assert.equal(Boolean(env.dispatch.capabilities().extractGrantId), !branch);
     assert.notEqual(env.dispatch.capabilities().extractGrantId, grantId);
     assert.equal((await env.submit({ grantId }).result).status, 'disabled');
     assert.equal(network.mock.callCount(), 0);
@@ -263,7 +263,121 @@ test('session-only key cannot authorize transport after reload', async t => {
   assert.ok(grantId);
   assert.ok(!storage.values().join('').includes('fixture-key'));
   const refreshed = setup(storage);
+  assert.equal(refreshed.dispatch.capabilities().modelStatus.state, 'missing_key');
   assert.equal(refreshed.dispatch.capabilities().extractGrantId, null);
   assert.equal((await refreshed.submit({ grantId }).result).status, 'disabled');
   assert.equal(network.mock.callCount(), 0);
+});
+
+const allOn = { guidance: true, extract: true, batch: true, context: true, extractContext: true };
+const allOff = { guidance: false, extract: false, batch: false, context: false, extractContext: false };
+const savedModel = { url: 'https://fixture.invalid', model: 'fixture-model', key: 'fixture-key', remember: true };
+function tickets(dispatch) {
+  const { grantId, extractGrantId, batchGrantId } = dispatch.capabilities();
+  return [grantId, extractGrantId, batchGrantId];
+}
+
+test('only branchId changes, returning restores independent permissions with fresh IDs', async t => {
+  const storage = localStore();
+  const network = t.mock.method(globalThis, 'fetch', async () => response());
+  const env = setup(storage);
+  env.dispatch.configure({ ...savedModel, ...allOn });
+  const original = tickets(env.dispatch);
+  assert.ok(original.every(Boolean));
+  env.bind(['root', 'a'], { branchId: 'fork' })();
+  assert.deepEqual(tickets(env.dispatch), [null, null, null]);
+  assert.deepEqual(env.dispatch.capabilities().modelStatus.preferences, allOff);
+  assert.equal((await env.submit({ grantId: original[1] }).result).status, 'disabled');
+  const fork = setup(storage, 'fixture', 'fork');
+  assert.deepEqual(tickets(fork.dispatch), [null, null, null]);
+  env.grant('extract', false, true);
+  const forkId = env.dispatch.capabilities().extractGrantId;
+  assert.ok(forkId);
+  env.bind(['root', 'a'])();
+  const restored = tickets(env.dispatch);
+  assert.ok(restored.every(id => id && !original.includes(id) && id !== forkId));
+  assert.deepEqual(env.dispatch.capabilities().modelStatus.preferences, allOn);
+  assert.equal((await env.submit({ grantId: forkId }).result).status, 'disabled');
+  env.dispatch.api.revokeExtraction();
+  assert.deepEqual(tickets(setup(storage).dispatch).slice(1), [null, null]);
+  assert.ok(setup(storage, 'fixture', 'fork').dispatch.capabilities().extractGrantId);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test('normal advance keeps extraction ticket and pending sync preserves settings read-only', () => {
+  const env = setup(localStore());
+  env.dispatch.configure({ ...savedModel, ...allOn });
+  const before = env.dispatch.capabilities();
+  assert.deepEqual(before.modelStatus, { state: 'ready', preferences: allOn, editable: true, label: '已启用' });
+  const sync = env.bind(['root', 'a', 'b']);
+  assert.deepEqual(env.dispatch.capabilities().modelStatus, { state: 'waiting', preferences: allOn, editable: false, label: '等待同步' });
+  sync();
+  assert.equal(env.dispatch.capabilities().extractGrantId, before.extractGrantId);
+  assert.deepEqual(env.dispatch.capabilities().modelStatus, before.modelStatus);
+  env.dispatch.setEnabled(false);
+  assert.equal(env.dispatch.capabilities().modelStatus.state, 'disabled');
+});
+
+test('reload leaves outstanding ticket unknown and does not replay its payload', async t => {
+  const storage = localStore();
+  let finish;
+  const network = t.mock.method(globalThis, 'fetch', () => new Promise(resolve => {
+    finish = () => resolve(response());
+  }));
+  const env = setup(storage);
+  env.grant('extract', false, true);
+  const ticket = env.submit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(ticket.id);
+  const fresh = setup(storage);
+  assert.deepEqual(fresh.dispatch.api.ticketState(ticket.id), { status: 'unknown' });
+  fresh.dispatch.reload();
+  fresh.bind(['root', 'a', 'b'])();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(network.mock.callCount(), 1);
+  env.dispatch.reset();
+  finish();
+  await ticket.result;
+});
+
+test('changing endpoint on fork invalidates original branch even after switching back', () => {
+  const storage = localStore();
+  const env = setup(storage);
+  env.dispatch.configure({ ...savedModel, ...allOn });
+  env.bind(['root', 'a'], { branchId: 'fork' })();
+  env.dispatch.configure({ ...savedModel, url: 'https://other.invalid', extract: true });
+  env.dispatch.configure({ ...savedModel, extract: true });
+  assert.deepEqual(tickets(setup(storage).dispatch), [null, null, null]);
+});
+
+test('v0.25.0 branchless preferences never silently authorize a branch', async t => {
+  const storage = localStore();
+  const network = t.mock.method(globalThis, 'fetch', async () => response());
+  const target = JSON.stringify(['fixture.png', 'fixture', 'fixture']);
+  const room = JSON.stringify([target, 'world', 'line', 'instance', 'p1']);
+  storage.setItem('lcplus.connection.v2', JSON.stringify({
+    ...savedModel, url: savedModel.url + '/v1/chat/completions', needsKey: true,
+    rooms: [{ room, ...allOn, purpose: 'guidance' }],
+  }));
+  const env = setup(storage);
+  assert.equal(env.dispatch.capabilities().modelStatus.state, 'legacy');
+  assert.deepEqual(tickets(env.dispatch), [null, null, null]);
+  assert.equal((await env.submit().result).status, 'disabled');
+  env.dispatch.configure({ ...savedModel, extract: true });
+  assert.ok(setup(storage).dispatch.capabilities().extractGrantId);
+  assert.deepEqual(tickets(setup(storage, 'fixture', 'fork').dispatch), [null, null, null]);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test('interrupt immediately invalidates guidance and next same-branch sync renews every ticket', () => {
+  const env = setup(localStore());
+  env.dispatch.configure({ ...savedModel, ...allOn });
+  const original = tickets(env.dispatch);
+  assert.ok(original.every(Boolean));
+  env.dispatch.interrupt();
+  assert.deepEqual(tickets(env.dispatch), [null, null, null]);
+  env.bind(['root', 'a'])();
+  const restored = tickets(env.dispatch);
+  assert.ok(restored.every(id => id && !original.includes(id)));
+  assert.deepEqual(env.dispatch.capabilities().modelStatus.preferences, allOn);
 });

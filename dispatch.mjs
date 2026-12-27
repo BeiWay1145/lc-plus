@@ -13,14 +13,40 @@ const instructions={
 };
 export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  const settings=modelSettings(storage);
- const room=()=>{
-   const {scope:s,status}=ledger.state();
-   return target()&&status==='ready'&&s?JSON.stringify([target(),s.worldId,s.lineageId,s.instanceId,s.permissionRevision]):null;
- };
+ // Preferences are branch-scoped. A remembered key is display-only until
+ // the current chat and the newly synced head have both been verified.
+ let lastBinding;
+ function binding(s){
+   const chat=target();
+   if(!chat||!s)return null;
+   const parts=[chat,s.worldId,s.lineageId,s.instanceId,s.permissionRevision];
+   return {chat,legacy:JSON.stringify(parts),id:JSON.stringify([...parts,s.branchId])};
+ }
+ function visibleBinding(){
+   return lastBinding?.chat===target()?lastBinding:null;
+ }
+ function room(){
+   if(!head||next||head.chat!==target()||!ledger.matches(head.scope))return null;
+   const id=binding(head.scope)?.id;
+   return id&&id===visibleBinding()?.id?id:null;
+ }
+ function modelStatus(){
+   const id=room(),seen=visibleBinding(),saved=settings.read();
+   const flags=seen&&settings.options(seen.id);
+   const preferences={};
+   for(const k of ['guidance','context','extract','batch','extractContext'])preferences[k]=!!flags?.[k];
+   const state=!id?(seen?'waiting':'unbound'):!enabled?'disabled':
+     !flags&&settings.options(seen.legacy)?'legacy':
+     saved?.needsKey&&!saved.key?'missing_key':
+     !flags?.guidance&&!flags?.extract?'off':
+     (flags.guidance&&!usable()||flags.extract&&!canExtract()||flags.batch&&!extract?.batchId)?'waiting':'ready';
+   const labels={waiting:'等待同步',unbound:'未绑定',disabled:'已禁止',legacy:'需确认分支',missing_key:'待补密钥',off:'未启用',ready:'已启用'};
+   return {state,preferences,editable:!!id&&state!=='waiting',label:labels[state]};
+ }
  function configure(input){
    check(!get?.()?.isGenerating?.(),'请等待生成结束');
    const id=room();
-   check(id||!(input.guidance||input.extract),'请先同步当前角色卡');
+   check(id||(!visibleBinding()&&!input.guidance&&!input.extract),'请先同步当前角色卡');
    settings.save(input,id);
    revokeScene();
    activate();
@@ -52,7 +78,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  const delivered=new Set();
  let outstanding;
  function revokeBatch(){
-   settings.disable(extract?.room??room(),{batch:false});
+   settings.disable(extract?.room??visibleBinding()?.id,{batch:false});
    return dropBatch();
  }
  function dropBatch(){
@@ -71,7 +97,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    renderState?.();
    return {status:'revoked'};
  }
- const revokeExtraction=()=>{settings.disable(extract?.room??room(),{extract:false,batch:false,extractContext:false});return clearExtract('revoked')};
+ const revokeExtraction=()=>{settings.disable(extract?.room??visibleBinding()?.id,{extract:false,batch:false,extractContext:false});return clearExtract('revoked')};
  const canExtract=()=>enabled&&extract&&target()===extract.target&&ledger.matches(extract.scope);
  function extractMessage(){
    if(!canExtract())return reasons[!enabled?'disabled':extract?'waiting':extractReason];
@@ -81,6 +107,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  let head,next;
  function interrupt(){
    head=next=null;
+   clearGrant('changed');
    clearExtract('changed');
    pool.invalidate();
  }
@@ -125,7 +152,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    renderState?.();
  }
  function onBind(s){
+   lastBinding=binding(s);
    beginPath(s);
+   renderState?.();
    if(!grant?.chat)return;
    const prev=grant.scope;
    const same=['worldId','lineageId','instanceId','branchId','permissionRevision'].every(k=>s[k]===prev[k]);
@@ -139,7 +168,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    if(!same||target()!==grant.target||!continuous||!grant.active)return clearGrant('changed');
    grant.scope={...s};grant.active=false;grant.sameHead=sameHead;
  }
- function onSync(s){updateScope(s);if(ledger.matches(s))activate()}
+ function onSync(s){updateScope(s);if(ledger.matches(s))activate();renderState?.()}
  function updateScope(s){
    confirmPath(s);
    if(!grant?.chat||!ledger.matches(s)||s.epoch!==grant.scope.epoch){renderState?.();return}
@@ -219,7 +248,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    else if(previous)pool.revoke(previous.id);
    renderState?.();return {status:'revoked'};
  }
- const revokeGrant=()=>{settings.disable(grant?.room??room(),{guidance:false,context:false});return clearGrant('revoked')};
+ const revokeGrant=()=>{settings.disable(grant?.room??visibleBinding()?.id,{guidance:false,context:false});return clearGrant('revoked')};
  const grantReason=()=>!enabled?'disabled':!grant?reason:usable()?null:'waiting';
  function checkJob(j){
    if(!enabled)return 'disabled';
@@ -285,17 +314,18 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose]+'已启用 · '+grant.model+(grant.context?' · 含公开摘要':'')):reasons[grantReason()];
- const capabilities=()=>({scheduler:true,extractContinuity:1,managedExtraction:1,
+ const capabilities=()=>({modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
    batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
    extractGrantUntil:null,canonGrantActive:canonActive(),sceneGrantActive:!!(scenePermit&&!scenePermit.used&&scenePermit.target===target()),contextGranted:!!(usable()&&grant.context),grantMessage:grantMessage(),external429:true,ticketState:true,sameHeadGrant:true,grantId:usable()?grant.id:null,purpose:usable()?grant.purpose:null,grantMode:usable()?(grant.chat?'chat':'binding'):null,grantReason:grantReason(),grantDetail:grantReason()==='changed'?change:null,grantDuration:usable()?grant.duration:null,grantUntil:null,pool:pool.stats(),callStats:pool.callStats(),unmanaged:['RP','MVU']});
  let probeController;
  const plugin={standalone:true,watch(listener){renderState=listener},leave(){renderState=null;probeController?.abort()},name:'模型设置',render({content,$,click,feedback,refreshSignals,valid:current}){
-   const stats=pool.stats(),bound=room();
+   const stats=pool.stats();
+   let bound,view;
    content.innerHTML=`<section class="dispatch">
    <h2 id="remote-grant-heading" tabindex="-1">模型设置</h2>
-   <p>所有辅助任务共用这一连接。不会修改酒馆正文模型。更换接口会清除其他聊天的自动调用设置。</p>
+   <p>所有辅助任务共用这一连接。不会修改酒馆正文模型。更换接口会清除其他聊天和分支的自动调用设置。</p>
    <div class="dispatch-fields dispatch-connection">
    <label>接口地址<input type="url" id="remote-url" placeholder="https://…/v1" autocomplete="off" spellcheck="false"></label>
    <label>密钥（可空）<input type="password" id="remote-key" autocomplete="off"></label>
@@ -305,7 +335,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <label class="dispatch-check"><input type="checkbox" id="remember-key">在此浏览器记住密钥（明文，仅限可信私人设备，同源脚本可读取）</label>
    <small id="model-status" role="status">测试只发送固定短句，可能产生一次计费。</small>
    <h2>当前聊天 · 自动调用</h2>
-   <p>${bound?'按角色卡需要开启，保存后持续生效，随时可停用。':'角色卡还未同步，可以先保存模型连接。'}</p>
+   <div id="model-runtime" class="note" role="status"></div>
+   <details><summary>发送范围与当前状态</summary><p id="model-detail"></p>
+   <p>指导发送已筛选的人物资料，提炼发送玩家输入和完整回复。摘要、前情和多轮按下方开关附加。换分支分别保存，恢复设置不会自动补发请求。</p></details>
    <div class="dispatch-fields">
    <label class="dispatch-check"><input id="enable-guidance" type="checkbox">人物演绎指导</label>
    <label class="dispatch-check"><input id="remote-context" type="checkbox">附带公开摘要（最多 300 字）</label></div>
@@ -313,7 +345,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <label class="dispatch-check"><input id="enable-extract" type="checkbox">事实提炼 · 输入与完整回复</label>
    <label class="dispatch-check"><input id="extract-batch" type="checkbox">合并 1～4 轮</label>
    <label class="dispatch-check"><input id="extract-context" type="checkbox">附带前情与已办摘要</label></div>
-   <div class="dispatch-actions"><button class="primary" id="model-save">保存并应用</button><button id="model-disable">停用本局自动调用</button></div>
+   <div class="dispatch-actions"><button class="primary" id="model-save">保存并应用</button><button id="model-disable">停用本分支自动调用</button></div>
    <div id="remote-state" class="note" role="status"></div>
    <details><summary>更多选项</summary>
    <label>指导通道用途<select id="remote-purpose"><option value="guidance">人物演绎指导</option><option value="summary">纪要</option><option value="action">行动建议</option></select></label>
@@ -335,13 +367,36 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const status=text=>{$('model-status').textContent=text};
    const fields={guidance:'enable-guidance',context:'remote-context',extract:'enable-extract',batch:'extract-batch',extractContext:'extract-context'};
    let reuse=false,missing=false;
-   function options(){
-     const flags=settings.options(bound)??{};
-     for(const [k,id] of Object.entries(fields)){
-       $(id).checked=!!flags[k];$(id).disabled=!bound;
+   function options(force=true){
+     const live=modelStatus(),seen=visibleBinding();
+     bound=room();
+     const flags=seen&&settings.options(seen.id);
+     const nextView=JSON.stringify([seen?.id,live.state,live.preferences,flags?.purpose]);
+     if(force||nextView!==view){
+       if(view&&view!==nextView)probeController?.abort();
+       view=nextView;
+       for(const [k,id] of Object.entries(fields)){
+         $(id).checked=live.preferences[k];$(id).disabled=!live.editable;
+       }
+       $('remote-purpose').value=flags?.purpose||'guidance';
+       $('remote-purpose').disabled=!live.editable;
+       $('model-disable').disabled=!live.editable;
+       $('model-save').disabled=live.state==='waiting';
+       dependents();
      }
-     $('remote-purpose').value=flags.purpose||'guidance';
-     $('model-disable').disabled=!bound;
+     const descriptions={
+       waiting:'等待角色卡重新同步 · 已保存的选择保持不变，暂不发送。',
+       unbound:'角色卡尚未绑定，可以先保存连接。同步后再选择自动功能。',
+       disabled:'模块设置已禁止外发，已保存的选择仍保留。',
+       missing_key:'密钥未记住，请补填密钥并保存。已保存的用途仍保留。',
+       legacy:'旧版设置缺少分支标识，请为当前分支重新选择用途并保存一次。',
+       off:'当前分支未启用自动调用。选择用途并保存后持续生效。',
+       ready:'当前分支已同步 · 自动调用已就绪。'
+     };
+     $('model-runtime').textContent=descriptions[live.state];
+     const saved=settings.read();
+     $('model-detail').textContent=(saved?'已保存的服务 · '+new URL(saved.url).origin+' · '+saved.model:'尚未保存模型连接')+
+       (live.state==='waiting'?' · 当前快照尚未核验，旧票不能用于新请求。':'');
    }
    function fill(){
      const saved=settings.read(),v=saved||openModelProfiles().current();
@@ -361,8 +416,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    function dependents(){
      for(const [parent,ids] of [['enable-guidance',['remote-context']],['enable-extract',['extract-context','extract-batch']]]){
        for(const id of ids){
-         $(id).disabled=!$(parent).checked;
-         if($(id).disabled)$(id).checked=false;
+         $(id).disabled=$(parent).disabled||!$(parent).checked;
+         if(!$(parent).checked)$(id).checked=false;
        }
      }
    }
@@ -397,7 +452,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    }
    click('model-list',()=>test(true));click('model-test',()=>test(false));
    click('model-save',()=>{
-     check(room()===bound,'聊天已变化，请重新打开');
+     check(room()===bound&&modelStatus().state!=='waiting','请等待当前分支同步');
      const values=Object.fromEntries(Object.entries(fields).map(([k,id])=>[k,$(id).checked]));
      check(values.extract||!values.batch&&!values.extractContext,'请先开启事实提炼');
      check(values.guidance||!values.context,'请先开启人物演绎指导');
@@ -408,8 +463,9 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      fill();refresh();status(enabled?'已保存并应用':'已保存，模块设置已禁止外发');
    });
    click('model-disable',()=>{
+     check(bound&&room()===bound,'请等待当前分支同步');
      settings.disable(bound,{guidance:false,extract:false,batch:false,context:false,extractContext:false});
-     clearGrant('revoked');clearExtract('revoked');options();dependents();refresh();status('已停用本局自动调用');
+     clearGrant('revoked');clearExtract('revoked');options();dependents();refresh();status('已停用本分支自动调用');
    });
    click('model-forget',()=>{
      if(!confirm('删除本机连接、已记住的密钥和全部聊天自动调用设置？'))return;
@@ -429,7 +485,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    }
    const refresh=renderState=()=>{
      const el=$('remote-state');if(!el)return;
-     el.textContent=grantMessage()+' · '+extractMessage();
+     options(false);
+     el.textContent=modelStatus().state==='ready'?grantMessage()+' · '+extractMessage():'';
      refreshSignals?.();
      const r=window.LCPlus?.sceneReceipt?.();
      $('scene-state').textContent=(scenePermit?'等待原幕演绎':canonActive()?'等待本局替代':'未启用')+(r?' · 上次处理 '+r.reason:'');
