@@ -207,7 +207,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const old=scenePermit;scenePermit=null;old?.ticket?.cancel();renderState?.();
    return {status:'revoked'};
  }
- const valid=j=>enabled&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target():
+ const guardJob=Symbol('guidance guard');
+ const valid=j=>enabled&&(!j[guardJob]||j[guardJob]())&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target():
    j[extractionJob]?canExtract()&&ledger.matches(j.scope)&&(j.batchSources?
      !!extract.batchId&&extract.batchId===j.grantId&&ledger.batchMatches(j.scope,j.batchSources):
      extract.id===j.grantId):
@@ -546,7 +547,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      revokeScene();scenePermit={id:crypto.randomUUID(),...connection,routes:settings.routes(scopeKey(),'scene'),target:target()};armStop();refresh();
    });
  }};
- return {plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){editor?.stop();probeController?.abort();revokeScene();clearGrant('disabled')}},
+ return {submitGuidance:(j,text,validTurn)=>submit({...j,[guardJob]:validTurn},text),
+   plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){editor?.stop();probeController?.abort();revokeScene();clearGrant('disabled')}},
    api:{...pool.feed.api,submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);

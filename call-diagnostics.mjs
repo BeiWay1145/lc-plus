@@ -53,7 +53,7 @@ export function createCallFeed(receipts){
    if(!r)return null;
    const ended=r.stage==='settled';
    return {ticketId:r.id,purpose:r.purpose,stage:r.stage,attempt:r.attempt??(r.sent?1:0),maxAttempts:r.maxAttempts??1,backupUsed:!!r.backupUsed,
-     elapsedMs:Math.max(0,(r.endedAt??Date.now())-r.createdAt),sent:r.sent,started:r.started,
+     elapsedMs:Math.max(0,(r.endedAt??Date.now())-r.createdAt),sent:r.sent,started:r.started,everStarted:!!r.everStarted,
      outcome:ended?r.status:null,errorClass:r.errorClass??null,httpStatus:r.httpStatus??null,
      upstreamStatus:r.upstreamStatus??null,providerCode:r.providerCode??null,upstreamCode:r.upstreamCode??null,
      retryable:!!r.retryable,retryAt:r.retryAt??null,handled:!!r.handled,

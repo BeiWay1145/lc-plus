@@ -87,8 +87,20 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
  async function prepare(s,q,preview=false){
    const settings=effectiveSettings(),owner=q?.owner??'card',inject=owner==='lcp';
    let match={};
-   const none=(status,reason=status)=>({status,reason,text:'',refs:[],...match});
-   if(q?.generationType==='quiet')return none('quiet');
+   const supplied=q?.publicContext!==undefined;
+   const receipt=supplied||q?.contextPolicy!==undefined?{
+     provided:supplied,included:false,sent:false,chars:typeof q?.publicContext==='string'?Array.from(q.publicContext).length:0,
+     reason:supplied?'local_only':'not_provided'
+   }:null;
+   const report=()=>receipt?{contextReceipt:{...receipt}}:{};
+   const none=(status,reason=status)=>{
+     if(receipt){
+       if(['quiet','cancelled','stale','timeout','invalid'].includes(status))receipt.reason=status;
+       else if(status==='empty'&&!receipt.included&&['no_match','overlap','budget'].includes(reason))receipt.reason='no_material';
+     }
+     return {status,reason,text:'',refs:[],...match,...report()};
+   };
+   if(q?.generationType==='quiet'||isQuiet?.())return none('quiet');
    if(q?.generationType&&!['normal','swipe','regenerate'].includes(q.generationType))return none('disabled','unsupported_generation');
    const interrupted=()=>q?.signal?.aborted?'cancelled':q?.deadlineMs<=Date.now()?'timeout':null;
    if(interrupted())return none(interrupted());
@@ -124,17 +136,35 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
        (owner!=='card'&&!(segmented&&owner==='none'))||saved.until<=Date.now())return none('stale','preview_stale');
    }
    if(q.target==='rp'&&(q.grantId||q.publicContext!==undefined))return none('invalid','target_mismatch');
+   const {guardId,generationId}=q;
    const guardFailure=()=>{
-     if(q.guardId===undefined)return null;
-     const guard=checkPrompt?.(q.guardId);
-     return guard?.status==='ambiguous'?'prompt_ambiguous':guard?.status==='claimed'&&guard.generationId===q.generationId?null:'prompt_stale';
+     if(guardId===undefined)return null;
+     if(q.guardId!==guardId||q.generationId!==generationId)return 'prompt_stale';
+     const guard=checkPrompt?.(guardId);
+     return guard?.status==='ambiguous'?'prompt_ambiguous':guard?.status==='claimed'&&guard.generationId===generationId?null:'prompt_stale';
    };
    if(guardFailure())return none('stale',guardFailure());
    if(q.fullScene)return none('disabled','full_scene_removed');
-   const context=q.publicContext;
-   if(context!==undefined){
-     if(typeof context!=='string'||!context.trim()||Array.from(context).length>300)return none('invalid','invalid_context');
-     if(owner!=='card'||!q.guardId||!settings.remote||!q.grantId||!dispatch.capabilities?.().contextGranted||dispatch.capabilities().grantId!==q.grantId)return none('disabled','context_permit_required');
+   let context=q.publicContext;
+   if(q.contextPolicy!==undefined&&!['strict','optional'].includes(q.contextPolicy)||
+     q.contextBudget!==undefined&&(!Number.isInteger(q.contextBudget)||q.contextBudget<0||q.contextBudget>300))
+     return none('invalid','invalid_context_policy');
+   if(supplied){
+     if(typeof context!=='string'||!context.trim()||receipt.chars>300)return none('invalid','invalid_context');
+     // Only the card may add public context to a claimed generation. Optional
+     // omission never relaxes guard, audience or personal-memory restrictions.
+     const caps=dispatch.capabilities?.();
+     const optional=q.contextPolicy==='optional';
+     const allowed=owner==='card'&&q.guardId&&settings.remote&&q.grantId&&caps?.contextGranted&&
+       caps.grantId===q.grantId&&(!caps.purpose||caps.purpose==='guidance');
+     if(!allowed){
+       receipt.reason='not_authorized';
+       if(!optional||owner!=='card'||!q.guardId)return none('disabled','context_permit_required');
+       context=undefined;
+     }else if(receipt.chars>(q.contextBudget??300)){
+       receipt.reason='budget';
+       context=undefined;
+     }
    }
    const auto=q.autoFocus===true,profiles=q.profileIds??[],max=q.maxFocus??2;
    if(!Number.isInteger(max)||max<1||max>4||!Array.isArray(profiles)||profiles.length>(auto?64:4)||
@@ -163,7 +193,9 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
 
    const ticket=inject?++seq:seq;
    if(inject)guidance.clear();
-   const stale=()=>!ledger.matches(s)||selectionChanged()||ticket!==seq||stamp!==identity(get())||q.signal?.aborted||q.deadlineMs<=Date.now();
+   const {publicContext:originalContext,contextBudget:originalBudget,contextPolicy:originalPolicy}=q;
+   const changedContext=()=>supplied&&(q.publicContext!==originalContext||q.contextBudget!==originalBudget||q.contextPolicy!==originalPolicy);
+   const stale=()=>!ledger.matches(s)||changedContext()||selectionChanged()||ticket!==seq||stamp!==identity(get())||q.signal?.aborted||q.deadlineMs<=Date.now();
    if(stale())return none('stale');
    const excluded=new Map();
    const sectionExcluded=[];
@@ -244,12 +276,24 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
    const input=makeInput(text,context);
    if(q.grantId&&!settings.remote){mode='local_fallback';fallbackReason='remote_disabled'}
    if(q.grantId&&owner!=='none'&&settings.remote&&dispatch.api.submit){
-     const t=dispatch.api.submit({scope:s,task:'guidance',purpose:'guidance',poolId:'default',priority:80,grantId:q.grantId,
+     const submit=dispatch.submitGuidance??dispatch.api.submit;
+     const t=submit({scope:s,task:'guidance',purpose:'guidance',poolId:'default',priority:80,grantId:q.grantId,
        estimatedInputTokens:input.length+180,expectedOutputTokens:512,signal:q.signal,deadlineMs:q.deadlineMs??Date.now()+12000,
-       idempotencyKey:turn},input);
+       idempotencyKey:turn},input,()=>!isQuiet?.()&&!guardFailure()&&!stale());
+     if(context){
+       receipt.included=!!t.id;
+       receipt.reason=t.id?'included':'not_submitted';
+     }
      callId=t.id??null;
      if(callId)match.ticketId=callId;
      const r=await t.result;
+     if(context){
+       const state=callId&&dispatch.api.callStatus?.(callId);
+       receipt.sent=!!(r.started||state?.started||state?.everStarted);
+       if(receipt.sent)receipt.included=true;
+       if(receipt.included)receipt.reason='included';
+     }
+     if(isQuiet?.())return none('quiet');
      if(interrupted())return none(interrupted());
      if(guardFailure())return none('stale',guardFailure());
      if(stale()||r.status==='stale')return none('stale');
@@ -279,7 +323,7 @@ export function createRuntime({isQuiet,ledger,dispatch,guidance,get,checkPrompt,
      }catch{return none('unavailable')}
    }
    if(callId&&mode==='local_fallback')dispatch.guidanceOutcome?.(callId,true,true);
-   return {status:'success',reason:'matched',...match,...details,skipped,focus,mode,fallbackReason,text:owner==='none'?'':text,refs,owner};
+   return {status:'success',reason:'matched',...match,...report(),...details,skipped,focus,mode,fallbackReason,text:owner==='none'?'':text,refs,owner};
  }
  function suggestions(s,options){
    if(!ledger.matches(s)||!effectiveSettings().actions)return [];

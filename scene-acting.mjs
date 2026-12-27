@@ -3,6 +3,30 @@ import {parseAdvice,frameAdvice} from './acting.mjs';
 // One retrieved scene per advice. Keep omission and append in the same LC result.
 export function createSceneActing({read,advise,resolveCanon,consumeCanon}){
  let active,last,off,host;
+ const history=new Map(),listeners=new Set();
+ function subscribe(fn){
+   if(typeof fn!=='function')throw TypeError('Expected a listener');
+   listeners.add(fn);
+   return ()=>listeners.delete(fn);
+ }
+ function receipt(id){
+   if(id===undefined)return last?structuredClone(last):null;
+   const record=history.get(id);
+   if(!record)return null;
+   const {row,stage,items,corpusId,epoch}=record;
+   const unresolved=items.filter(item=>item.status==='diverged'&&item.reason!=='omitted');
+   return structuredClone({...row,stage,items,unresolved,corpusId,epoch});
+ }
+ function notify(record,stage){
+   record.stage=stage;
+   for(const fn of [...listeners]){
+     if(last!==record.row)break;
+     try{Promise.resolve(fn(receipt(record.row.requestId))).catch(()=>{})}catch{}
+   }
+ }
+ function clear(){
+   invalidate();last=null;history.clear();
+ }
  function invalidate(){
    active?.abort();active=null;
  }
@@ -16,40 +40,67 @@ export function createSceneActing({read,advise,resolveCanon,consumeCanon}){
    signal?.addEventListener('abort',stop,{once:true});
    try{
      if(signal?.aborted||!ctx?.requestId||!ctx.chatId||!['normal','swipe','regenerate'].includes(ctx.generationType))return skip('unsupported');
-     if(ctx.canOmitScenes!==true)return skip('no_permission');
      const start=read();
      if(start?.chatId!==ctx.chatId)return skip('unbound');
-     const scene=ctx.scenes?.find(s=>s.source==='retrieved');
-     if(!scene?.nodeId||!scene.text?.trim()||ctx.scenes.some(s=>s.source==='carry'&&s.nodeId===scene.nodeId))return skip('no_scene');
-     if(resolveCanon){
-       const replacements=[],seen=new Set(),sources=[];
-       let first;
-       for(const hit of ctx.scenes){
-         if(hit.source!=='retrieved'||!hit.nodeId||seen.has(hit.nodeId)||
-           ctx.scenes.some(x=>x.nodeId===hit.nodeId&&x.source==='carry'))continue;
-         const rule=resolveCanon(ctx,hit);
-         if(hit===scene)first=rule;
-         if(!rule?.authorized||rule.status!=='diverged'||!rule.replacement)continue;
-         const checked=parseAdvice(rule.replacement,hit.text,300);
-         if(!checked.text)continue;
-         const next=[...replacements,checked.text];
-         const append='【本局已确认的公开约束】\n'+next.join('\n');
-         if(Array.from(append).length>Math.min(ctx.budget?.maxChars||1200,1200))continue;
-         replacements.push(checked.text);
-         seen.add(hit.nodeId);
-         sources.push({nodeId:hit.nodeId,eventId:rule.eventId,revisionId:rule.revisionId});
-       }
-       if(replacements.length){
-         consumeCanon?.();
-         row.reason='proposed';row.requestedSceneIds=[...seen];row.sources=sources;
-         return {append:'【本局已确认的公开约束】\n'+replacements.join('\n'),omitSceneIds:[...seen]};
-       }
-       if(first?.authorized||first?.status==='diverged'||first?.status==='invalid')return skip('canon_unavailable');
+     const scenes=ctx.scenes??[],nodes=new Map();
+     for(const hit of scenes){
+       if(!hit.nodeId)continue;
+       const prev=nodes.get(hit.nodeId);
+       // A carried copy protects the whole node regardless of retrieval order.
+       if(!prev||hit.source==='carry'||prev.source==='retrieved')nodes.set(hit.nodeId,hit);
      }
+     const record={row,items:[],corpusId:ctx.corpusId,epoch:start.epoch,bindingSeq:start.bindingSeq};
+     history.set(row.requestId,record);
+     if(history.size>32)history.delete(history.keys().next().value);
+     const scene=scenes.find(s=>s.source==='retrieved');
+     // LC uses zero for no host limit. Keep LCP's own local cap.
+     const limit=ctx.budget?.maxChars>0?Math.min(ctx.budget.maxChars,1200):1200;
+     const replacements=[],sources=[];
+     const render=parts=>'【本局已确认的公开约束】\n'+parts.join('\n');
+     let first;
+     for(const hit of nodes.values()){
+       const rule=resolveCanon?.(ctx,hit);
+       if(hit.nodeId===scene?.nodeId)first=rule;
+       const status=rule?.status??'unknown';
+       const item={nodeId:hit.nodeId,status,reason:status};
+       if(rule?.eventId)Object.assign(item,{eventId:rule.eventId,revisionId:rule.revisionId});
+       record.items.push(item);
+       if(hit.source!=='retrieved'){item.reason=hit.source==='carry'?'carry':'manual';continue}
+       if(ctx.canOmitScenes!==true){item.reason='no_permission';continue}
+       if(status!=='diverged')continue;
+       if(!rule.authorized){item.reason='not_authorized';continue}
+       if(!rule.replacement?.trim()){item.reason='missing_replacement';continue}
+       if(!hit.text?.trim()){item.reason='no_scene';continue}
+       const checked=parseAdvice(rule.replacement,hit.text,300);
+       if(!checked.text){item.reason=checked.reason||'invalid_replacement';continue}
+       if(Array.from(render([...replacements,checked.text])).length>limit){
+         item.reason='budget';continue;
+       }
+       item.reason='proposed';replacements.push(checked.text);
+       sources.push({nodeId:hit.nodeId,eventId:rule.eventId,revisionId:rule.revisionId});
+     }
+     if(sources.length){
+       row.reason='proposed';row.requestedSceneIds=sources.map(x=>x.nodeId);row.sources=sources;
+     }else if(ctx.canOmitScenes!==true)row.reason='no_permission';
+     else if(!scene?.text?.trim()||nodes.get(scene.nodeId)?.source!=='retrieved')row.reason='no_scene';
+     else if(first?.authorized||['diverged','invalid','stale'].includes(first?.status))row.reason='canon_unavailable';
+     // Synchronous observation only. Listeners cannot edit the processor output.
+     notify(record,'reviewed');
+     const current=()=>{
+       const now=read();
+       return !control.signal.aborted&&last===row&&now?.chatId===ctx.chatId&&now.stamp===start.stamp&&now.epoch===start.epoch&&now.bindingSeq===start.bindingSeq;
+     };
+     if(!current())return skip('stale');
+     if(sources.length){
+       if(read().authorized===false)return skip('not_authorized');
+       consumeCanon?.();
+       return {append:render(replacements),omitSceneIds:[...row.requestedSceneIds]};
+     }
+     if(row.reason!=='pending')return;
+     if(start.remote===false||read().remote===false)return skip('remote_disabled');
      if(scene.text.length>12000)return skip('oversize');
      const answer=await advise(scene.text,control.signal,ctx.requestId);
-     const end=read();
-     if(control.signal.aborted||last!==row||end?.chatId!==ctx.chatId||end?.stamp!==start.stamp)return skip('stale');
+     if(!current())return skip('stale');
      if(answer?.status!=='success')return skip(answer?.status||'failed');
      const parsed=parseAdvice(answer.text,scene.text);
      if(parsed.reason)return skip(parsed.reason);
@@ -64,14 +115,25 @@ export function createSceneActing({read,advise,resolveCanon,consumeCanon}){
    }
  }
  function onCommit(r){
-   if(!last||last.requestId!==r?.requestId||last.committed!==null)return;
+   const record=history.get(r?.requestId);
+   if(!record||record.row.committed!==null)return;
+   const {row,items}=record;
    const omittedSceneIds=[...(r.omittedSceneIds??[])];
-   Object.assign(last,{committed:r.committed===true,appendAccepted:r.appendAccepted===true,
+   Object.assign(row,{committed:r.committed===true,appendAccepted:r.appendAccepted===true,
      omittedSceneIds,keptSceneIds:[...(r.keptSceneIds??[])]});
-   if(last.reason==='proposed'||last.reason==='pending'){
-     last.reason=!last.committed?'not_committed':!last.appendAccepted?'not_accepted':
-       last.requestedSceneIds.some(id=>omittedSceneIds.includes(id))?'omitted':'append_only';
+   if(row.reason==='proposed'||row.reason==='pending'){
+     row.reason=!row.committed?'not_committed':!row.appendAccepted?'not_accepted':
+       row.requestedSceneIds.some(id=>omittedSceneIds.includes(id))?'omitted':'append_only';
    }
+   for(const item of items){
+     if(!row.requestedSceneIds.includes(item.nodeId))continue;
+     item.reason=!row.committed?'not_committed':!row.appendAccepted?'not_accepted':
+       omittedSceneIds.includes(item.nodeId)?'omitted':'kept';
+   }
+   // A late receipt is queryable by id but must not signal a new turn.
+   const now=read();
+   if(last===row&&now&&now.epoch===record.epoch&&now.bindingSeq===record.bindingSeq)notify(record,'committed');
+   else record.stage='committed';
  }
  const ready=()=>{
    const lc=host?.LoreCodex;
@@ -82,12 +144,12 @@ export function createSceneActing({read,advise,resolveCanon,consumeCanon}){
    return true;
  };
  function disconnect(){
-   invalidate();last=null;off?.();off=null;
+   clear();listeners.clear();off?.();off=null;
    host?.removeEventListener('lorecodex:ready',ready);host=null;
  }
  function attach(target){
    if(host!==target){disconnect();host=target;host.addEventListener('lorecodex:ready',ready)}
    return ready();
  }
- return {process,onCommit,receipt:()=>last?structuredClone(last):null,invalidate,attach,disconnect,available:()=>!!off};
+ return {process,onCommit,receipt,subscribe,clear,invalidate,attach,disconnect,available:()=>!!off};
 }

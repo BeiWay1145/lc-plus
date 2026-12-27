@@ -30,7 +30,8 @@ let generation=0,historyVersion=0;
 const prompts=createPromptGuard(()=>identity(get()));
 const guidance=createGuidance(get,()=>generation);
 const cast=createCast(guidance);
-const ledger=createLedger(()=>{runtime.resetRanking();dispatch.onInvalidate();guidance.clear();proposals.cancel();cast.cancel();session.invalidate()});
+let bindingSeq=0;
+const ledger=createLedger(()=>{bindingSeq++;runtime.resetRanking();dispatch.onInvalidate();guidance.clear();proposals.cancel();cast.cancel();session.invalidate()});
 const dispatch=createDispatch(ledger,get,{quiet:()=>quietOnly||prompts.blocked()});
 const runtime=createRuntime({isQuiet:()=>quietOnly||prompts.blocked(),ledger,dispatch,guidance,get,checkPrompt:prompts.api.checkPrompt,reset:()=>{session.invalidate();proposals.cancel();cast.cancel();dispatch.reset()}});
 let lastGuide,guideSeq=0,cardTarget,quietOnly=false;
@@ -42,9 +43,10 @@ const acting=createSceneActing({advise:dispatch.adviseScene,
  consumeCanon:dispatch.revokeScene,
  read(){
  const m=runtime.api.effectiveSettings(),c=get();
- return (m.remote||dispatch.canonActive())&&m.guidance&&m.scene&&!prompts.blocked()&&identity(c)?{chatId:c.chatId,stamp:generation}:null;
+ return m.guidance&&m.scene&&!quietOnly&&!prompts.blocked()&&identity(c)?
+   {chatId:c.chatId,stamp:generation,bindingSeq,remote:m.remote,epoch:ledger.state().scope?.epoch,authorized:dispatch.canonActive()}:null;
 }});
-const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receipt,revokeSceneGrant:dispatch.revokeScene,showGrant:()=>removeBook?.showGrant?.()??{status:'unavailable'},verifySave:(s,opt)=>verifySave(ledger,s,opt),nextEpoch:ledger.nextEpoch,state:ledger.state,invalidate(...args){const r=ledger.invalidate(...args);if(r.status==='unbound')dispatch.interrupt();return r},...dispatch.api,...runtime.api,...prompts.api,
+const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receipt,subscribeSceneReview:acting.subscribe,revokeSceneGrant:dispatch.revokeScene,showGrant:()=>removeBook?.showGrant?.()??{status:'unavailable'},verifySave:(s,opt)=>verifySave(ledger,s,opt),nextEpoch:ledger.nextEpoch,state:ledger.state,invalidate(...args){const r=ledger.invalidate(...args);if(r.status==='unbound')dispatch.interrupt();return r},...dispatch.api,...runtime.api,...prompts.api,
  async prepare(s,q){
    const run=++guideSeq,target=identity(get()),started=performance.now();
    const r=await runtime.api.prepare(s,q);
@@ -62,7 +64,7 @@ const api=Object.freeze({checkCanon:ledger.checkCanon,sceneReceipt:acting.receip
    if(r.status==='applied')dispatch.onSync(s);
    return r;
  },
- capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.26.2',unifiedModel:1,perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
+ capabilities:()=>({...dispatch.capabilities(),apiMajor:1,cardHere:!!cardTarget&&cardTarget===identity(get())&&ledger.state().status==='ready',keyFacts:true,guidanceOnly:true,publicContext:true,contextReceipt:1,sceneReview:1,lastGuide:lastGuide?{...lastGuide}:null,autoFocus:true,grantDiagnostics:true,verifySave:true,promptGuard:true,chatGrant:true,skipReasons:true,publicProfiles:true,prepare:true,corrections:true,modules:true,version:'0.27.0',unifiedModel:1,perspectiveMemory:1,favoritePriority:1,rankingPreview:1,profileSections:1,canon:true,previewGuidance:true,eventsEnabled:true,rankCandidates:true,sceneOmission:acting.available(),audience:true,grantNavigation:true,callAccounting:true,snapshot:true,delta:true,recall:true})});
 let activeOwner;
 function readContext(route){
  if(prompts.blocked()||!runtime.api.effectiveSettings().scene||!['normal','swipe','regenerate'].includes(route.generationType))return null;
@@ -92,7 +94,7 @@ for(const name of ['CHAT_CHANGED','CHAT_RENAMED','CHAT_CREATED','MESSAGE_SWIPED'
      if(overlap)guidance.clear();
    }
    if(['CHAT_CHANGED','CHAT_CREATED','CHAT_RENAMED'].includes(name)){
-     dispatch.notices.reset();
+     acting.clear();dispatch.notices.reset();
      const panel=document.getElementById('lcp-book');
      if(!panel?.dataset.forking)panel?.close();
    }

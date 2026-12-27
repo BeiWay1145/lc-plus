@@ -55,7 +55,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    if(!r.sent||r.started===started||typeof started!=='boolean')return;
    if(r.started===null)counts.startedUnknown--;
    if(r.started===true)counts.started--;
-   if(started)counts.started++;
+   if(started){counts.started++;r.everStarted=true}
    r.started=started;
    if(r.stage==='sent')feed.emit(r);
  }

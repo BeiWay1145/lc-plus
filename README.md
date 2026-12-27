@@ -2,13 +2,52 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.26.2 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.27.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
 - 创建、编辑和预览场景档案，按地点和动态事实调整取材。
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
+
+## v0.27.0 · 公开情境合并与原幕冲突审查
+
+本版不新增模型用途或独立情境请求。卡侧决定哪些剧情入口可见、哪些事实成立，并负责最终注入和入账。LCP 只将一段公开情境并入已有的人物指导，另在本地逐幕核对 LC 提供的原幕。
+
+### 复用人物指导
+
+先探测 `capabilities().contextReceipt === 1`。在已经取得本轮 guard 并完成 claim 的卡侧人物指导调用中添加以下字段。仅提供焦点人物和听众都可知的当下事实，不要提供隐藏条件、未来结果或原幕。
+
+```js
+const result = await api.prepare(scope, {
+  ...guidanceQuery, // 已有的 generationId、guardId、grantId、焦点与知情范围
+  owner: 'card', target: 'guidance',
+  publicContext: '站台已经关闭，值班员刚才听到公开广播。',
+  contextPolicy: 'optional', contextBudget: 120
+});
+```
+
+- `publicContext` 最多 300 个 Unicode 码点。独立的 `contextBudget` 取 0～300，默认 300。超预算整段省略，超过硬上限或空白输入仍拒绝。不会截断否定句或挤占人物取材字数。
+- 缺少摘要许可时，默认严格模式沿用原拒绝行为。`optional` 可省去摘要，继续使用已获准的人物资料。失效的 guard、个人主观记忆模式和 RP 直投仍受原约束。没有人物材料时不会单发摘要。Quiet 不发起指导。
+- `result.contextReceipt` 的 `provided`、`included`、`sent` 分别表示提供、纳入调度票和至少一次启动请求。`chars` 为提供的码点数。`reason` 可为 `included`、`budget`、`not_authorized`、`no_material`、`quiet`、`stale` 等。请求启动不证明对端收到或正文采纳。过期结果即使已发出也应丢弃。
+
+### 逐幕核对
+
+先探测 `capabilities().sceneReview === 1` 和 `sceneOmission`，并在生成前订阅。卡侧应先同步当前路径的 `canon`、`canonAsOf` 和有效公开事件修订。无需为本地审查开启原幕演绎。
+
+```js
+const unsubscribe = api.subscribeSceneReview(event => {
+  if (event.epoch !== scope.epoch || !isCurrent(scope)) return;
+  if (event.stage === 'reviewed') inspectBeforeCommit(event.items);
+  if (event.stage === 'committed') reconcile(api.sceneReceipt(event.requestId));
+});
+// 卡侧卸载时调用 unsubscribe()
+```
+
+- 回调同步触发，宿主不会等待监听器的异步操作。上例的核验及处理函数由卡侧提供。`sceneReceipt()` 保留旧形状，传入 LC 的 `requestId` 可查看最近 32 个请求的分项快照，切换聊天清空。
+- `items[].status` 描述原幕与本局事实的关系。只有 `diverged` 是已确认冲突，`unknown` 不代表相容。`reason` 标记 `carry`、`no_permission`、`not_authorized`、`missing_replacement`、`budget` 或 `proposed` 等。首幕命中 carry 仍可检查后续原幕。
+- `unresolved` 保留未确认解决的冲突，包括待提交的替换。收到提交回执后，只有 LC 确认提交、接受追加并实际省略该幕才标记 `omitted`。部分成功时仍须逐条检查 `kept` 等原因。检查阶段不发送原幕，独立原幕演绎仍需单次许可。
+- LC 未调用处理器、未提供相关原幕、Quiet 或作用域失效时，不能从没有回执推断安全。卡侧仍须在来源端过滤剧透。审查没有拦截或改写最终正文请求的权限。
 
 ## v0.26.2 · 自动重试和备用切换
 
@@ -245,10 +284,16 @@ if (result.status === 'success') {
 在仓库根目录运行以下命令即可复测评分、提炼调度和人物视角，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs tests/diagnostics.test.mjs tests/connections.test.mjs tests/failover.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs tests/diagnostics.test.mjs tests/connections.test.mjs tests/failover.test.mjs tests/context-scene.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。
+
+## v0.27.0 验证范围
+
+公开测试 188 项通过，含 [情境与场景回执测试](tests/context-scene.test.mjs) 28 项。在隔离的 SillyTavern 和 LC 4.3.4 中使用虚构角色、本地模拟检索与模型服务。正常轮实测顺序为 `reviewed → committed → CHAT_COMPLETION_PROMPT_READY`。验证无省略权、无替换授权、缺替换文案、carry、公开替换和 Quiet。LC 的 maxChars 为 0 表示宿主不限制，LCP 仍限制本地替换总长 1200 字。该顺序只代表这套宿主和配置，不保证所有第三方插件的执行顺序。
+
+7 次情境生成共捕获 4 次指导请求。无材料、Quiet、旧分支各 0 次，允许合并的轮次只发 1 次指导。另有 10 项原幕浏览器验收通过。所测 Quiet 仍沿用 LC 基础快照，可能包含原幕。验证覆盖请求内容和提示位置，未评测真实模型的采纳率。
 
 ## v0.26.2 验证范围
 
