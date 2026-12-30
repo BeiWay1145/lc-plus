@@ -8,7 +8,7 @@ const quick = { url: 'https://quick.invalid', model: 'quick', key: 'fixture-quic
 const primary = { id: 'primary', name: 'Primary', url: 'https://primary.invalid', model: 'primary', key: 'fixture-primary', remember: true };
 const backup = { id: 'backup', name: 'Backup', url: 'https://backup.invalid', model: 'backup', key: 'fixture-backup', remember: true };
 const selected = '{"keys":["s2","s1"]}';
-const response = content => Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+const response = (content, usage) => Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage });
 const http = status => new Response(null, { status });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -157,6 +157,7 @@ for (const [label, options] of [
 
 for (const invalid of [
   '{"keys":["unknown"]}', '{"keys":["s1","s1"]}', '{"keys":[1]}',
+  '{"keys":[],"keys":["s1"]}',
   '{"keys":["s1"],"notes":"extra"}', 'before {"keys":["s1"]}', '```json\n{"keys":["s1"]}\n```',
 ]) {
   test('selection retries rejected model output ' + JSON.stringify(invalid), async t => {
@@ -181,6 +182,25 @@ for (const [retries, attempts] of [[0, 1], [2, 3]]) {
     assertRoutes(requests, Array(attempts).fill(quick));
   });
 }
+
+test('a retried selection aggregates reported usage and records missing usage', async t => {
+  const { dispatch, requests, submit } = setup(t, count => [
+    response('{"keys":["unknown"]}', { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
+    response('{"keys":["s1","s1"]}', { prompt_tokens: 20 }),
+    response(selected, { prompt_tokens: 30, completion_tokens: 8, total_tokens: 38 }),
+  ][count - 1]);
+  const result = await submit().result;
+  assert.equal(result.status, 'success');
+  assert.equal(result.requestsSent, 3);
+  assert.equal(result.attempt, 3);
+  assert.equal(result.maxAttempts, 3);
+  assert.equal(result.partialUsage, true);
+  assert.deepEqual(result.reportedUsage, { prompt_tokens: 60, completion_tokens: 13, total_tokens: 53 });
+  assert.ok(Number.isFinite(result.waitMs) && result.waitMs >= 0 && result.waitMs <= result.elapsedMs);
+  const counts = dispatch.capabilities().callStats.selection;
+  assert.deepEqual([counts.requested, counts.reserved, counts.sent, counts.started, counts.settled], [1, 3, 3, 3, 1]);
+  assertRoutes(requests, [quick, quick, quick]);
+});
 
 for (const automatic of [false, true]) {
   test('named model switching uses automatic=' + automatic, async t => {
@@ -216,6 +236,9 @@ const limited = () => new Response(null, { status: 429, headers: { 'Retry-After'
 
 for (const [label, config, expected] of [
   ['a single route', {}, [quick]],
+  ['an alternate path on the same origin', {
+    ...namedChain(true, 2), library: [primary, { ...backup, url: 'https://primary.invalid/alternate/v1' }],
+  }, [primary]],
   ['an authorized independent origin', namedChain(true, 2), [primary, backup]],
   ['an independent origin with N=0', { ...namedChain(true, 2), selectionRetries: 0 }, [primary]],
 ]) {
