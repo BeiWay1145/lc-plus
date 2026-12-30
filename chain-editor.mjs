@@ -1,7 +1,7 @@
 import {check,clean} from './journal.mjs';
 import {endpoint,normalizeLibrary,probe,purposes,quickPlan,routeRows} from './model-settings.mjs';
 
-const materials={guidance:'人物资料与获准摘要',extract:'输入、完整回复及获准前情',summary:'卡侧纪要材料',action:'行动材料',
+const materials={selection:'本轮输入、必要前文与公开短目录',guidance:'人物资料与获准摘要',extract:'输入、完整回复及获准前情',summary:'卡侧纪要材料',action:'行动材料',
  scene:'自动检索原幕全文',polish:'手工预览资料',cast:'各人物公开资料',growth:'选中回复节选'};
 export const chainMarkup=`<details id="chain-editor"><summary>命名连接与备用模型链</summary>
  <p>连接库由本浏览器共用。顺序按当前分支保存。默认只用首个已启用连接。</p>
@@ -18,7 +18,7 @@ export const chainMarkup=`<details id="chain-editor"><summary>命名连接与备
  <label class="dispatch-check"><input id="chain-enabled" type="checkbox">当前分支使用模型链</label>
  <section id="chain-plan" hidden>
  <label class="dispatch-check"><input id="chain-automatic" type="checkbox">允许本分支的托管请求自动重试和切换备用连接</label>
- <small>指导、纪要、行动建议、提炼和原幕演绎可将同一材料发给以下备用服务，最多合计 8 次，可能额外计费。手动工具始终只用首选。拒绝或送达不明时停止。</small>
+ <small>选材、指导、纪要、行动建议、提炼和原幕演绎可将同一材料发给以下备用服务，最多合计 8 次，可能额外计费。手动工具始终只用首选。拒绝或送达不明时停止。</small>
  <label>编辑用途<select id="chain-purpose"></select></label>
  <label class="dispatch-check" id="chain-follow-label"><input id="chain-follow" type="checkbox">跟随默认链</label>
  <div id="chain-rows"></div>

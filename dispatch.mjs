@@ -1,3 +1,4 @@
+import {selectionInput,selectionOutput,selectionInstruction,selectionLimits} from './selection.mjs';
 import {chainEditor,chainMarkup} from './chain-editor.mjs';
 import {callNotices} from './call-notice.mjs';
 import {serviceError} from './call-diagnostics.mjs';
@@ -14,7 +15,7 @@ const instructions={
  summary:'仅概括输入中已发生的公开事实，不推断隐情。无变化只返回 NONE。',
  action:'仅根据输入的合法选项提供简短建议，不代替用户执行。无建议只返回 NONE。'
 };
-export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
+export function createDispatch(ledger,get,{quiet=()=>false,storage,checkPrompt}={}){
  const settings=modelSettings(storage);
  // Preferences are branch-scoped. A remembered key is display-only until
  // the current chat and the newly synced head have both been verified.
@@ -45,16 +46,16 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    for(const k of ['guidance','context','extract','batch','extractContext'])preferences[k]=!!flags?.[k];
    const state=!id?(seen?'waiting':'unbound'):!enabled?'disabled':
      !flags&&settings.options(seen.legacy)?'legacy':
-     (flags?.guidance&&missingKey(id,flags.purpose)||flags?.extract&&missingKey(id,'extract')||!flags?.guidance&&!flags?.extract&&saved?.needsKey&&!saved.key)?'missing_key':
-     !flags?.guidance&&!flags?.extract?'off':
-     (flags.guidance&&!usable()||flags.extract&&!canExtract()||flags.batch&&!extract?.batchId)?'waiting':'ready';
+     (flags?.guidance&&missingKey(id,flags.purpose)||flags?.extract&&missingKey(id,'extract')||flags?.selection&&missingKey(id,'selection')||!flags?.selection&&!flags?.guidance&&!flags?.extract&&saved?.needsKey&&!saved.key)?'missing_key':
+     !flags?.selection&&!flags?.guidance&&!flags?.extract?'off':
+     (flags.selection&&!canSelect()||flags.guidance&&!usable()||flags.extract&&!canExtract()||flags.batch&&!extract?.batchId)?'waiting':'ready';
    const labels={waiting:'等待同步',unbound:'未绑定',disabled:'已禁止',legacy:'需确认分支',missing_key:'待补密钥',off:'未启用',ready:'已启用'};
    return {state,preferences,editable:!!id&&state!=='waiting',label:labels[state]};
  }
  function configure(input){
    check(!get?.()?.isGenerating?.(),'请等待生成结束');
    const id=room();
-   check(id||(!visibleBinding()&&!input.guidance&&!input.extract),'请先同步当前角色卡');
+   check(id||(!visibleBinding()&&!input.guidance&&!input.extract&&!input.selection),'请先同步当前角色卡');
    settings.save(input,id??scopeKey());
    revokeScene();
    activate();
@@ -69,6 +70,15 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    }
    const same=(g,c)=>g&&c&&g.room===id&&g.url===c.url&&g.model===c.model&&g.key===c.key&&g.connectionId===c.connectionId&&JSON.stringify(g.routes)===JSON.stringify(c.routes);
    const guide=v.guidance&&route(v.purpose),extraction=v.extract&&route('extract');
+   const pick=v.selection&&route('selection'),retries=v.selectionRetries??0;
+   if(pick&&(!Number.isInteger(retries)||retries<0||retries>selectionLimits.retries))clearSelection();
+   else{
+     if(pick&&!v.plan.enabled)pick.routes[0].retries=retries;
+     if(!same(selection,pick)||selection.retries!==retries||!ledger.matches(selection.scope)){
+       clearSelection();
+       if(pick)selection={...pick,retries,id:crypto.randomUUID()};
+     }
+   }
    if(!same(grant,guide)||grant.context!==v.context||grant.purpose!==v.purpose){
      if(grant)clearGrant('changed');
      if(guide)grant={...guide,id:crypto.randomUUID(),active:true,purpose:v.purpose,context:v.context};
@@ -86,6 +96,56 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    check(!visibleBinding()||room(),'请等待角色卡同步');
    const {url,model,key}=settings.connection(scopeKey(),purpose);
    return {endpoint:url,model,key};
+ }
+ const selectionJob=Symbol('managed-selection');
+ let selection,turnSelection;
+ const canSelect=()=>enabled&&selection&&selection.room===room()&&ledger.matches(selection.scope);
+ function clearSelection(){
+   const id=selection?.id;
+   selection=null;
+   if(turnSelection){turnSelection.invalid=true;turnSelection.input=null}
+   if(id)pool.revoke(id);
+ }
+ function revokeSelection(){
+   settings.disable(selection?.room??visibleBinding()?.id,{selection:false});
+   clearSelection();renderState?.();
+   return {status:'revoked'};
+ }
+ function submitSelection(scope,q){
+   if(!q||!canSelect()||selection.id!==q.grantId)return blocked('disabled');
+   if(!ledger.matches(scope))return blocked('stale');
+   if(quiet()||q.preview||q.dryRun||!['normal','regenerate','swipe'].includes(q.generationType))return blocked('skipped');
+   const {guardId,generationId,idempotencyKey,catalogRevision,deadlineMs,signal}=q;
+   const identifier=v=>typeof v==='string'&&v.trim()&&v.length<=256;
+   if(![guardId,generationId,idempotencyKey,catalogRevision].every(identifier)||
+     !Number.isSafeInteger(deadlineMs)||deadlineMs>Date.now()+selectionLimits.deadlineMs||
+     signal!=null&&!(signal instanceof AbortSignal))return blocked('invalid');
+   const claimed=()=>{
+     const guard=checkPrompt?.(guardId);
+     return guard?.status==='claimed'&&guard.generationId===generationId;
+   };
+   if(!claimed())return blocked('stale');
+   if(signal?.aborted)return blocked('cancelled');
+   const prev=turnSelection;
+   if(prev?.guardId===guardId&&prev.catalogRevision!==catalogRevision){
+     prev.invalid=true;prev.ticket.cancel();return blocked('stale');
+   }
+   const data=selectionInput(q);
+   if(!data)return blocked('invalid');
+   if(!data.keys.size)return blocked('skipped');
+   if(prev?.guardId===guardId){
+     if(prev.invalid||prev.grantId!==selection.id)return blocked('stale');
+     return prev.input===data.input&&prev.key===idempotencyKey?prev.ticket:blocked('conflict');
+   }
+   if(deadlineMs<=Date.now())return blocked('timeout');
+   const permit=selection;
+   const current=()=>canSelect()&&selection===permit&&claimed()&&!quiet()&&
+     q.guardId===guardId&&q.generationId===generationId&&q.catalogRevision===catalogRevision;
+   const ticket=pool.submit({[selectionJob]:data.keys,[guardJob]:current,scope:ledger.state().scope,
+     task:'catalog',purpose:'selection',grantId:permit.id,priority:85,idempotencyKey,deadlineMs,signal,
+     estimatedInputTokens:data.input.length+200,expectedOutputTokens:1024,attemptLimit:1+permit.retries},data.input);
+   turnSelection={guardId,catalogRevision,grantId:permit.id,key:idempotencyKey,input:data.input,ticket};
+   return ticket;
  }
  const extractionJob=Symbol('managed-extraction');
  // Session-only guard against resubmitting a successful prefix with a new key.
@@ -120,7 +180,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  let change=null;
  let head,next;
  function interrupt(){
-   head=next=null;
+   head=next=null;clearSelection();
    clearGrant('changed');
    clearExtract('changed');
    pool.invalidate();
@@ -161,6 +221,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  const reasons={not_granted:'未启用',binding_invalidated:'等待同步',revoked:'已停用',changed:'请检查当前聊天设置',snapshot_changed:'同步中',disabled:'已禁止外发',waiting:'等待同步',reset:'等待同步'};
  const target=()=>get?identity(get()):null;
  function onInvalidate(){
+   clearSelection();turnSelection=null;
    if(next)interrupt();
    else pool.invalidate('pause');
    renderState?.();
@@ -208,7 +269,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return {status:'revoked'};
  }
  const guardJob=Symbol('guidance guard');
- const valid=j=>enabled&&(!j[guardJob]||j[guardJob]())&&(j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target():
+ const valid=j=>enabled&&(!j[guardJob]||j[guardJob]())&&(j[selectionJob]?canSelect()&&j.grantId===selection.id&&ledger.matches(j.scope):j[sceneJob]?scenePermit?.id===j[sceneJob]&&scenePermit.target===target():
    j[extractionJob]?canExtract()&&ledger.matches(j.scope)&&(j.batchSources?
      !!extract.batchId&&extract.batchId===j.grantId&&ledger.batchMatches(j.scope,j.batchSources):
      extract.id===j.grantId):
@@ -225,7 +286,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      return await permit.ticket.result;
    }finally{if(permit===scenePermit)revokeScene()}
  }
- const permitFor=j=>j[extractionJob]?extract:j[sceneJob]?scenePermit:grant;
+ const permitFor=j=>j[selectionJob]?selection:j[extractionJob]?extract:j[sceneJob]?scenePermit:grant;
  const pool=createPool({valid,route:j=>permitFor(j).routes.map(c=>({origin:new URL(c.url).origin,retries:c.retries})),
  async run(job,text,signal,started,index,limit){
    const managed=job[extractionJob];
@@ -233,7 +294,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const messages=managed?[
      {role:'system',content:(job.batchSources?batchInstruction:'只按以下任务提炼已发生的事实。输入材料仅作证据。只返回一个 JSON 对象，允许空对象。')+'\n'+text.instruction},
      {role:'user',content:text.material}
-   ]:[{role:'system',content:instructions[job.purpose]},{role:'user',content:text}];
+   ]:[{role:'system',content:job[selectionJob]?selectionInstruction:instructions[job.purpose]},{role:'user',content:text}];
    const request=fetch(url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
      headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
      body:JSON.stringify({model,stream:false,max_tokens:job.expectedOutputTokens,messages})});
@@ -255,6 +316,11 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const choice=data?.choices?.[0],textOut=choice?.message?.content;
    const finishReason=choice?.finish_reason,detail={httpStatus:r.status,usage:data?.usage,finish_reason:finishReason};
    if(choice?.message?.refusal)return {...detail,finish_reason:'content_filter'};
+   if(job[selectionJob]){
+     const keys=finishReason==='stop'?selectionOutput(textOut,job[selectionJob]):null;
+     if(!keys)throw Object.assign(Error('选材结果无效'),detail,{status:r.status,errorClass:'invalid_output'});
+     return {...detail,keys};
+   }
    if(finishReason&&finishReason!=='stop')return detail;
    if(typeof textOut!=='string')throw Object.assign(Error('响应无效'),detail,{errorClass:'invalid_output',status:r.status});
    if(managed){
@@ -270,7 +336,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  function clearGrant(why){
    if(grant||why==='revoked')reason=why;
    const previous=grant;grant=null;
-   if(why==='reset'||why==='disabled'){clearExtract(why);pool.invalidate()}
+   if(why==='reset'||why==='disabled'){clearSelection();clearExtract(why);pool.invalidate()}
    else if(previous)pool.revoke(previous.id);
    renderState?.();return {status:'revoked'};
  }
@@ -340,7 +406,8 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    return pool.submit({...j,batchSources:undefined},text);
  }
  const grantMessage=()=>usable()?({guidance:'表演指导',summary:'纪要',action:'行动建议'}[grant.purpose]+'已启用 · '+grant.model+(grant.context?' · 含公开摘要':'')):reasons[grantReason()];
- const capabilities=()=>({modelChains:1,automaticFailover:true,callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
+ const capabilities=()=>({semanticSelection:1,selectionLimits,selectionGrantId:canSelect()?selection.id:null,
+   selectionRetries:canSelect()?selection.retries:0,modelChains:1,automaticFailover:true,callDiagnostics:1,modelStatus:modelStatus(),scheduler:true,extractContinuity:1,managedExtraction:1,
    batchExtraction:1,batchLimits:{...batchLimits},batchGrantId:canExtract()?extract.batchId:null,
    extractGrantId:canExtract()?extract.id:null,extractContextGranted:!!(canExtract()&&extract.context),
    extractGrantMessage:extractMessage(),extractGrantDuration:canExtract()?extract.duration:null,
@@ -372,6 +439,10 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <label class="dispatch-check"><input id="enable-extract" type="checkbox">事实提炼 · 输入与完整回复</label>
    <label class="dispatch-check"><input id="extract-batch" type="checkbox">合并 1～4 轮</label>
    <label class="dispatch-check"><input id="extract-context" type="checkbox">附带前情与已办摘要</label></div>
+   <div class="dispatch-fields">
+   <label class="dispatch-check"><input id="enable-selection" type="checkbox">独立语义选材 · 本轮输入、必要前文与公开短目录</label>
+   <label>选材额外重试上限<select id="selection-retries"><option>0</option><option>1</option><option>2</option><option>3</option></select></label></div>
+   <small>只返回资料键。0 表示最多一次，切换备用也计入总次数。启用模型链时还须开启自动重试，并受各项次数限制。失败沿用卡侧本地取材。</small>
    ${chainMarkup}
    <div class="dispatch-actions"><button class="primary" id="model-save">保存并应用</button><button id="model-disable">停用本分支自动调用</button></div>
    <div id="remote-state" class="note" role="status"></div>
@@ -397,7 +468,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    <ul id="call-stats"></ul></details></section>`;
    notices.mount($('call-notify'));
    const status=text=>{$('model-status').textContent=text};
-   const fields={guidance:'enable-guidance',context:'remote-context',extract:'enable-extract',batch:'extract-batch',extractContext:'extract-context'};
+   const fields={selection:'enable-selection',guidance:'enable-guidance',context:'remote-context',extract:'enable-extract',batch:'extract-batch',extractContext:'extract-context'};
    let reuse=false,missing=false;
    editor=chainEditor({$,click,settings,changed,enabled:()=>enabled,valid:current});
    function options(force=true){
@@ -405,13 +476,15 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      bound=room();
      const flags=seen&&settings.options(seen.id);
      editor.load(scopeKey());
-     const nextView=JSON.stringify([seen?.id,live.state,live.preferences,flags?.purpose]);
+     const nextView=JSON.stringify([seen?.id,live.state,live.preferences,flags?.purpose,flags?.selection,flags?.selectionRetries]);
      if(force||nextView!==view){
        if(view&&view!==nextView)probeController?.abort();
        view=nextView;
        for(const [k,id] of Object.entries(fields)){
          $(id).checked=live.preferences[k];$(id).disabled=!live.editable;
        }
+       $('enable-selection').checked=!!flags?.selection;
+       $('selection-retries').value=String(flags?.selectionRetries??0);
        $('remote-purpose').value=flags?.purpose||'guidance';
        $('remote-purpose').disabled=!live.editable;
        $('model-disable').disabled=!live.editable;
@@ -433,7 +506,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
        const c=settings.selected(scopeKey(),purpose);
        return c?(c.name||'快捷连接')+' · '+new URL(c.url).origin+' · '+c.model+(c.needsKey&&!c.key?'（待补密钥）':''):'未设置';
      };
-     $('model-detail').textContent=(saved?'指导通道 · '+describe(flags?.purpose??'guidance')+' ｜ 提炼 · '+describe('extract'):'尚未保存模型连接')+
+     $('model-detail').textContent=(saved?'指导通道 · '+describe(flags?.purpose??'guidance')+' ｜ 提炼 · '+describe('extract')+' ｜ 选材 · '+describe('selection'):'尚未保存模型连接')+
        (live.state==='waiting'?' · 当前快照尚未核验，旧票不能用于新请求。':'');
    }
    function fill(){
@@ -452,14 +525,14 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    $('remote-url').oninput=()=>{clearKey();discardModels();changed()};
    $('model-options').onchange=()=>{if($('model-options').value){$('remote-model').value=$('model-options').value;changed()}};
    function dependents(){
-     for(const [parent,ids] of [['enable-guidance',['remote-context']],['enable-extract',['extract-context','extract-batch']]]){
+     for(const [parent,ids] of [['enable-selection',['selection-retries']],['enable-guidance',['remote-context']],['enable-extract',['extract-context','extract-batch']]]){
        for(const id of ids){
          $(id).disabled=$(parent).disabled||!$(parent).checked;
-         if(!$(parent).checked)$(id).checked=false;
+         if(!$(parent).checked&&$(id).type==='checkbox')$(id).checked=false;
        }
      }
    }
-   for(const id of [...Object.values(fields),'remember-key','remote-purpose'])$(id).onchange=()=>{dependents();changed()};
+   for(const id of [...Object.values(fields),'remember-key','remote-purpose','selection-retries'])$(id).onchange=()=>{dependents();changed()};
    $('remote-key').oninput=()=>{reuse=false;discardModels();changed()};
    $('remote-model').oninput=changed;
    click('clear-key',()=>{clearKey();discardModels();changed()});
@@ -497,13 +570,13 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
      const v=read();
      v.needsKey=missing&&!v.key;
      probeController?.abort();
-     configure({...v,...values,...editor.values(),purpose:$('remote-purpose').value,remember:$('remember-key').checked});
+     configure({...v,...values,...editor.values(),selectionRetries:+$('selection-retries').value,purpose:$('remote-purpose').value,remember:$('remember-key').checked});
      fill();refresh();status(enabled?'已保存并应用':'已保存，模块设置已禁止外发');
    });
    click('model-disable',()=>{
      check(bound&&room()===bound,'请等待当前分支同步');
-     settings.disable(bound,{guidance:false,extract:false,batch:false,context:false,extractContext:false});
-     clearGrant('revoked');clearExtract('revoked');options();dependents();refresh();status('已停用本分支自动调用');
+     settings.disable(bound,{selection:false,guidance:false,extract:false,batch:false,context:false,extractContext:false});
+     clearSelection();clearGrant('revoked');clearExtract('revoked');options();dependents();refresh();status('已停用本分支自动调用');
    });
    click('model-forget',()=>{
      if(!confirm('删除本机连接、已记住的密钥和全部聊天自动调用设置？'))return;
@@ -511,7 +584,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    });
    function refreshStats(){
      if($('call-recent'))notices.recent($('call-recent'));
-     const kinds={guidance:'表演指导',extract:'提取',review:'复核',other:'其他'};
+     const kinds={selection:'语义选材',guidance:'表演指导',extract:'提取',review:'复核',other:'其他'};
      const list=$('call-stats');if(!list)return;
      list.replaceChildren(...Object.entries(pool.callStats()).map(([kind,s])=>{
        const {terminal:t}=s;
@@ -525,7 +598,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
    const refresh=renderState=()=>{
      const el=$('remote-state');if(!el)return;
      options(false);
-     el.textContent=modelStatus().state==='ready'?grantMessage()+' · '+extractMessage():'';
+     el.textContent=modelStatus().state==='ready'?grantMessage()+' · '+extractMessage()+(canSelect()?' · 选材已启用 · '+selection.model:''):'';
      refreshSignals?.();
      const r=window.LCPlus?.sceneReceipt?.();
      $('scene-state').textContent=(scenePermit?'等待原幕演绎':canonActive()?'等待本局替代':'未启用')+(r?' · 上次处理 '+r.reason:'');
@@ -549,7 +622,7 @@ export function createDispatch(ledger,get,{quiet=()=>false,storage}={}){
  }};
  return {submitGuidance:(j,text,validTurn)=>submit({...j,[guardJob]:validTurn},text),
    plugin,notices,guidanceOutcome:pool.feed.guidanceOutcome,configure,manualModel,activate,reload(){settings.reload();revokeScene();clearGrant('reset');activate()},capabilities,interrupt,onInvalidate,onBind,onSync,adviseScene,revokeScene,canonActive,reset:()=>{revokeScene();clearGrant('reset')},setEnabled(value){enabled=value;if(!enabled){editor?.stop();probeController?.abort();revokeScene();clearGrant('disabled')}},
-   api:{...pool.feed.api,submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
+   api:{...pool.feed.api,submitSelection,revokeSelection,submit,submitExtraction,submitExtractionBatch,turnDigest,revokeBatch,revokeExtraction,reserve(j){
      const status=checkJob(j);
      if(status)return blocked(status);
      if(j.followPath===true){

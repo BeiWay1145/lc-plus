@@ -2,7 +2,7 @@
 
 面向 SillyTavern 的独立角色扮演扩展，与 [LoreCodex](https://github.com/lena13144/lorecodex) 配合使用。LCP 根据当前场景、聊天分支和人物知情范围，为这一轮对话挑选合适的材料，生成演绎指导。
 
-> **v0.27.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
+> **v0.28.0 开发预览** · 本仓库公开联调源码，尚未正式发布。请只在隔离的测试实例中试用，避免接入日常使用的酒馆和存档。
 
 ## 当前功能
 
@@ -10,9 +10,43 @@
 - 按人物和场合选取档案片段，结合关系、记忆和已确认的经历生成指导。
 - 通过 LC 处理器接口追加指导，在获得许可后省略相应原幕。支持检查处理回执和模型调用记录。
 
+## v0.28.0 · 独立语义选材
+
+在 **本局档案 → 设置 → 模型设置** 里单独开启「独立语义选材」，核对连接和发送范围后保存。升级默认关闭。有选材许可时，接入卡可将本轮输入、必要前文和筛过的公开短目录发给指定连接。无需人物焦点。选材只返回有序键，卡侧按权限回读实际资料，再决定是否另调人物指导。LCP 不自动注入目录、决定人物登场、修改存档或递归激活世界书。
+
+选材、人物指导和提炼分别授权。选材可独用快捷连接，也能设置独立模型链。选材的 **额外重试上限 N** 默认为 0，可设 0～3。总次数包括备用，最多 1 + N。快捷模式按 N 重试。使用模型链时还须开启自动切换，并且每项受自己的次数限制。N 为 0 时最多发一次，不能在失败后再投备用。所有尝试共用一个截止时间。
+
+### 接入方式
+
+在当前生成已成功领取并认领提示守卫后调用。先保留卡侧本地取材。以下变量由卡侧提供，`isCurrent` 须复核生成身份、目录修订、分支、权限及取消状态。
+
+```js
+const api = window.LCPlus;
+const caps = api?.capabilities?.();
+if (caps?.semanticSelection === 1 && caps.selectionGrantId) {
+  const ticket = api.submitSelection(scope, {
+    generationId, generationType, guardId, signal,
+    grantId: caps.selectionGrantId, idempotencyKey, catalogRevision, deadlineMs,
+    query: '去刚才约好的地方。', context: '刚才约好在钟表铺见。',
+    candidates: [{ key: 's1', text: '阅览室' }, { key: 's2', text: '钟表铺' }]
+  });
+  const result = await ticket.result;
+  if (result.status === 'success' && isCurrent(scope, catalogRevision)) {
+    addVerifiedReferences(result.keys);
+  }
+}
+```
+
+- 能力位 `semanticSelection: 1`，用 `selectionGrantId`、`selectionLimits`、`selectionRetries` 检查现状。每次同步后重读。使用 `revokeSelection()` 单独停用。需要指导时复用同一已认领 guard 并改用指导的 `grantId` 调用 `prepare`。不要再次 claim。
+- `generationType` 只接受 normal、regenerate、swipe。幂等键与目录修订为非空短字符串。deadlineMs 为绝对毫秒时间，最多 60 秒。请自行给后续指导和正文留出余量。变更目录时立即执行 `ticket.cancel()` 或中止 signal，丢弃迟到结果。同一 guard 重复提交相同请求复用一张票，不能换键追加发送。
+- 输入最多 2000 个 Unicode 码点，前文 4000，候选 96 条，每条 200，摘要合计 12000。短键为 1～64 位英文字母、数字或 `_.:-`，同目录唯一。只发送 query、context、候选 key 和 text。卡侧在提交前排除秘密、私人备注、其他分支和未公开标题。
+- 仅接受形如 `{"keys":["s2"]}` 的结果，最多 16 个有序且唯一的目录键。空数组也是成功，保留本来就成立的事实。未知键、重复、额外字段或错误结构不得进入正文。
+- 无许可、预览、Quiet、空目录不发请求。取消、失效不重试。短暂 502/503、明确未启动、无效输出可按剩余额度重试。429 遵守网关冷却，只有已获许可的独立网关可以在冷却时接手。超时、拒绝、送达不明直接停止。
+- 终态故障由 LCP 统一提示一次，`fallbackUsed` 表示选材转回卡侧预留底稿。卡侧不要重复弹窗、自动重试或把回退当作成功空选。查看 `attempt`、`requestsSent`、`waitMs`（首次出队等待）、`elapsedMs`、`reportedUsage` 和 `partialUsage`。用量缺报不等于免费。
+
 ## v0.27.0 · 公开情境合并与原幕冲突审查
 
-本版不新增模型用途或独立情境请求。卡侧决定哪些剧情入口可见、哪些事实成立，并负责最终注入和入账。LCP 只将一段公开情境并入已有的人物指导，另在本地逐幕核对 LC 提供的原幕。
+v0.27.0 不新增模型用途或独立情境请求。卡侧决定哪些剧情入口可见、哪些事实成立，并负责最终注入和入账。LCP 只将一段公开情境并入已有的人物指导，另在本地逐幕核对 LC 提供的原幕。
 
 ### 复用人物指导
 
@@ -53,7 +87,7 @@ const unsubscribe = api.subscribeSceneReview(event => {
 
 **升级后默认关闭。** 只用快捷连接或只想手动换模型时，原设置继续有效。要自动切换，请打开 **本局档案 → 设置 → 模型设置 → 命名连接与备用模型链**，勾选「当前分支使用模型链」和「允许本分支的托管请求自动重试和切换备用连接」。按用途排列连接，核对发送范围后勾选确认，保存并应用。备用服务可能收到同一份材料并另行计费。
 
-例如，给提炼配置 A 额外重试 1 次、B 额外重试 0 次。A 返回 502，短暂退避后再次请求 A。若这次返回 503，再尝试 B。三次发送共用原截止时间，角色卡只收到一次最终结果。每个连接允许额外重试 0～3 次，整张票最多尝试 8 次。0 次仍可转到下一个已启用连接。
+例如，给提炼配置 A 额外重试 1 次、B 额外重试 0 次。A 返回 502，短暂退避后再次请求 A。若这次返回 503，再尝试 B。三次发送共用原截止时间，角色卡只收到一次最终结果。每个连接允许额外重试 0～3 次，整张票最多尝试 8 次。普通用途的单项 0 次仍可转到下一个已启用连接。语义选材另有总上限。
 
 | 情况 | 处理 |
 | --- | --- |
@@ -119,7 +153,7 @@ if (api?.capabilities?.().callDiagnostics === 1) {
 
 - 查询最近 256 张票，未找到返回 null。单页内存记录，刷新清空。事件可能因指导校验、回退或确认再次更新，按 ticketId 合并。没有票号的前置拒绝直接读取 result.status 和 errorClass。
 - 摘要包含阶段、用途、耗时、发送状态、错误分类、HTTP 状态和可识别的上游码。仅提取已知码，不显示密钥、原始错误、完整地址或正文。正常业务结果仍单独通过原有接口交付。
-- `retryable` 只描述错误类别是否可能适合重试，不证明请求未送达，也不授予重发权限。`fallbackUsed` 只表示 LCP 返回了本地指导，不能证明卡侧采纳、正文保存或事实入账。
+- `retryable` 只描述错误类别是否可能适合重试，不证明请求未送达，也不授予重发权限。`fallbackUsed` 在指导任务中表示 LCP 返回了本地指导，不能证明卡侧采纳、正文保存或事实入账。
 
 [错误分类与订阅](call-diagnostics.mjs) · [提示](call-notice.mjs) · [诊断测试](tests/diagnostics.test.mjs)
 
@@ -284,10 +318,14 @@ if (result.status === 'success') {
 在仓库根目录运行以下命令即可复测评分、提炼调度和人物视角，无需酒馆、API 密钥或外部服务。
 
 ```sh
-node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs tests/diagnostics.test.mjs tests/connections.test.mjs tests/failover.test.mjs tests/context-scene.test.mjs
+node --test tests/ranking.test.mjs tests/extraction.test.mjs tests/managed-extraction.test.mjs tests/perspective.test.mjs tests/batch.test.mjs tests/model-settings.test.mjs tests/diagnostics.test.mjs tests/connections.test.mjs tests/failover.test.mjs tests/context-scene.test.mjs tests/semantic-selection.test.mjs
 ```
 
 测试覆盖同句异史、全落选、候选切换、权限撤销、超时及迟到补账。模拟结果仅验证流程，真实模型的语义命中率仍待联调。
+
+## v0.28.0 验证范围
+
+公开测试 224 项通过，其中 [独立选材](tests/semantic-selection.test.mjs) 36 项。隔离酒馆使用虚构卡和模拟模型服务，实测独立授权、合法空选、Quiet、两个错误后成功、同守卫一次指导、重复钩子及连续失败后仅一次提示并沿用本地资料。未使用真实供应商。
 
 ## v0.27.0 验证范围
 

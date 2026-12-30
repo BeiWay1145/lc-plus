@@ -1,6 +1,6 @@
 import {createCallFeed,diagnosis} from './call-diagnostics.mjs';
 const tokenFields=['prompt_tokens','completion_tokens','total_tokens'];
-const callKinds=['guidance','extract','review','other'];
+const callKinds=['selection','guidance','extract','review','other'];
 const finishReasons=new Set(['stop','length','tool_calls','content_filter','function_call','max_tokens']);
 const receiptLimit=256;
 
@@ -55,7 +55,10 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    if(!r.sent||r.started===started||typeof started!=='boolean')return;
    if(r.started===null)counts.startedUnknown--;
    if(r.started===true)counts.started--;
-   if(started){counts.started++;r.everStarted=true}
+   if(started){
+     counts.started++;r.everStarted=true;
+     if(r.kind==='selection')r.requestsSent=(r.requestsSent??0)+1;
+   }
    r.started=started;
    if(r.stage==='sent')feed.emit(r);
  }
@@ -100,6 +103,11 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    const finishReason=finishReasons.has(value.finish_reason)?value.finish_reason:null;
    const missingUsage=tokenFields.filter(field=>!Object.hasOwn(usage??{},field));
    Object.assign(r,{usage,missingUsage,finishReason});
+   if(r.kind==='selection'){
+     r.reportedUsage??={};
+     for(const [key,value] of Object.entries(usage??{}))r.reportedUsage[key]=(r.reportedUsage[key]??0)+value;
+     r.partialUsage=!!r.partialUsage||missingUsage.length>0;
+   }
    if(finishReason==='length'||finishReason==='max_tokens')counts.truncated++;
    if(missingUsage.length)counts.usageMissing++;
    for(const [field,tokens] of Object.entries(usage??{})){
@@ -142,7 +150,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    following.delete(x.id);
    if(x.pending)value=x.pending;
    x.pending=null;
-   if(x.follow)x.input=null;
+   if(x.follow||x.receipt.kind==='selection')x.input=null;
    const r=x.receipt,counts=totals[r.kind];
    if(x.sent&&!x.accounted)account(x,value);
    if(x.follow&&x.sent&&!x.networkDone)detach(x);
@@ -152,11 +160,18 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    const endedAt=Date.now();
    const meta={...state(x),...diagnostics,...(r.maxAttempts>1?{attempt:r.attempt,maxAttempts:r.maxAttempts,backupUsed:r.backupUsed}:{}),elapsedMs:Math.max(0,endedAt-r.createdAt),ticketId:x.id,usage:r.usage,retryAt:value.retryAt??null,...(value.retryAfterSource?{retryAfterSource:value.retryAfterSource}:{})};
    Object.assign(r,diagnostics,{status,stage:'settled',endedAt,retryAt:meta.retryAt});
+   if(r.kind==='selection'){
+     r.fallbackUsed=['failed','rate_limited','timeout'].includes(status);
+     Object.assign(meta,{attempt:r.attempt,maxAttempts:r.maxAttempts,backupUsed:r.backupUsed,
+       reportedUsage:r.reportedUsage??{},partialUsage:!!r.partialUsage,
+       fallbackUsed:r.fallbackUsed,requestsSent:r.requestsSent??0,waitMs:r.waitMs??meta.elapsedMs});
+   }
    feed.emit(r);
    counts.settled++;counts.terminal[status]++;
    history.set(x.id,meta);
    if(history.size>256)history.delete(history.keys().next().value);
    const out={...structuredClone(meta),...(status==='success'&&value.data!==undefined?{data:value.data}:value.text!==undefined?{text:value.text}:{})};
+   if(status==='success'&&r.kind==='selection')out.keys=value.keys;
    if(status==='success'&&x.job.batchSources)out.sources=structuredClone(x.job.batchSources);
    x.settle(out);
    x.resolve(out);queueMicrotask(pump);
@@ -169,7 +184,8 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    if(throttle&&e.errorClass&&e.errorClass!=='rate_limited')return false;
    const beforeSend=r.started===false&&!e?.status;
    const transient=e?.errorClass==='service_error'&&[502,503].includes(e.status);
-   if(!throttle&&!beforeSend&&!transient)return false;
+   const malformed=r.kind==='selection'&&e?.errorClass==='invalid_output';
+   if(!throttle&&!beforeSend&&!transient&&!malformed)return false;
    const now=Date.now(),end=x.job.deadlineMs;
    const wait=throttle?.retryAt??now+200*2**x.extra+Math.floor(Math.random()*100);
    const repeat=x.extra<x.routes[x.index].retries&&wait<end;
@@ -197,6 +213,10 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
      const detail={usage:value?.usage,finish_reason:value?.finish_reason,httpStatus:value?.httpStatus,
        errorClass:value?.finish_reason==='content_filter'?'safety_refusal':'invalid_output'};
      if(!x.paused&&!valid(x.job))return done(x,'stale',detail);
+     if(x.receipt.kind==='selection'){
+       if(Date.now()>=x.job.deadlineMs)return done(x,'timeout',detail);
+       return Array.isArray(value?.keys)?done(x,'success',{...detail,keys:value.keys}):done(x,'failed',detail);
+     }
      if(x.follow){
        if(Date.now()>=x.job.deadlineMs)return done(x,'timeout',detail);
        if(!value?.data)return done(x,'failed',detail);
@@ -262,6 +282,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
      x.networkDone=false;x.accounted=false;
      if(!x.reserve){
        const r=x.receipt;
+       if(r.kind==='selection'&&!r.attempt)r.waitMs=now-r.createdAt;
        r.attempt++;r.backupUsed=x.index>0;
        Object.assign(r,{errorClass:null,httpStatus:null,retryAt:null,usage:null});
      }
@@ -286,9 +307,9 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    if(follow&&prev?.sent&&(!prev.finished||prev.job.deadlineMs>Date.now()))return blocked('conflict');
    if(prev&&(!prev.finished||prev.job.deadlineMs>Date.now()))return prev.input===input&&!(reserve&&prev.finished)?prev.ticket:blocked('conflict');
    const id=crypto.randomUUID(),control=new AbortController(),tokens=j.estimatedInputTokens+j.expectedOutputTokens;
-   if(tpm&&tokens>tpm)return blocked('rate_limited');
+   if(tpm&&tokens>tpm&&(reserve||j.purpose!=='selection'))return blocked('rate_limited');
    const job={...j,scope:structuredClone(j.scope)};
-   const kind=follow?'extract':reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
+   const kind=!reserve&&j.purpose==='selection'?'selection':follow?'extract':reserve?(['extract','review'].includes(j.kind)?j.kind:'other'):(j.purpose==='guidance'?'guidance':'other');
    const purpose=['guidance','summary','action','extract','review'].includes(j.purpose)?j.purpose:kind;
    const receipt={id,kind,purpose,managed:!reserve,stage:'queued',status:'queued',reserved:false,sent:false,started:false,
      finishReason:null,usage:null,missingUsage:[...tokenFields],createdAt:Date.now(),endedAt:null,adopted:null};
@@ -297,7 +318,7 @@ export function createPool({rpm=20,concurrency=1,tpm=0,valid=()=>true,route,run}
    if(receipts.size>receiptLimit)receipts.delete(receipts.keys().next().value);
    totals[kind].requested++;
    const routes=!reserve&&route?route(job):[{origin:'',retries:0}];
-   if(!reserve)Object.assign(receipt,{attempt:0,maxAttempts:Math.min(8,routes.reduce((n,c)=>n+1+c.retries,0)),backupUsed:false});
+   if(!reserve)Object.assign(receipt,{attempt:0,maxAttempts:Math.min(kind==='selection'?j.attemptLimit:8,routes.reduce((n,c)=>n+1+c.retries,0)),backupUsed:false});
    const x={id,job,input,reserve,control,tokens,receipt,follow,routes,index:0,extra:0};
    x.abort=()=>done(x,'cancelled');
    const result=new Promise(resolve=>x.resolve=resolve);

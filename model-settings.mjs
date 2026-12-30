@@ -10,7 +10,7 @@ export function endpoint(address){
 }
 
 export const purposes=Object.freeze({
- default:'默认链',guidance:'人物指导',extract:'事实提炼',summary:'纪要',action:'行动建议',
+ default:'默认链',selection:'语义选材',guidance:'人物指导',extract:'事实提炼',summary:'纪要',action:'行动建议',
  scene:'原幕演绎',polish:'手工指导润色',cast:'多人同场',growth:'成长提案'
 });
 export const quickPlan=()=>({enabled:false,chains:{default:[{id:'quick',enabled:true,retries:0}]}});
@@ -92,7 +92,9 @@ export function modelSettings(storage){
      check(Object.values(other.plan.chains).flat().every(r=>r.id==='quick'||library.some(v=>v.id===r.id)),
        '其他分支仍在使用此连接，请先从对应模型链移除');
    }
-   if(room)rooms.push({room,plan,guidance:!!v.guidance,extract:!!v.extract,batch:!!v.extract&&!!v.batch,
+   const selectionRetries=v.selectionRetries??0;
+   check(Number.isInteger(selectionRetries)&&selectionRetries>=0&&selectionRetries<=3,'选材额外重试须为 0～3 次');
+   if(room)rooms.push({room,plan,selection:v.selection===true,selectionRetries,guidance:!!v.guidance,extract:!!v.extract,batch:!!v.extract&&!!v.batch,
      context:!!v.guidance&&!!v.context,extractContext:!!v.extract&&!!v.extractContext,
      purpose:['summary','action'].includes(v.purpose)?v.purpose:'guidance'});
    commit({...quick,library,rooms});

@@ -1,6 +1,6 @@
 const preference='lcplus.calls.notifications.v1';
 const modes=['failures','normal','verbose'];
-const purposes={guidance:'指导',extract:'提炼',summary:'纪要',action:'行动建议',review:'复核',other:'辅助任务'};
+const purposes={selection:'语义选材',guidance:'指导',extract:'提炼',summary:'纪要',action:'行动建议',review:'复核',other:'辅助任务'};
 const labels={
  provider_rejected:'服务拒绝了请求，请检查连接和账户权限',
  safety_refusal:'服务拒绝生成，已停止处理',
@@ -12,6 +12,8 @@ const labels={
 const endings={conflict:'其他页面正在处理本次请求',success:'已完成',finished:'已结束',no_change:'无变化',cancelled:'已取消',stale:'已失效'};
 const stages={retrying:'等待重试',switching:'正在切换备用连接',queued:'排队中',reserved:'已预约',sent:'正在等待响应',pending:'已收到响应，等待来源核验',settled:'调用完成'};
 function describe(event){
+ if(event.purpose==='selection'&&event.fallbackUsed)
+   return '语义选材 · '+(labels[event.errorClass]||'调用失败')+' · 尝试 '+event.attempt+' 次，已回退本地选材';
  return (purposes[event.purpose]||'辅助任务')+' · '+(event.fallbackUsed?'已返回本地资料':
    event.stage==='retrying'||event.stage==='switching'?stages[event.stage]:
    event.backupUsed&&!event.errorClass&&!['cancelled','stale'].includes(event.outcome)?'备用连接 · '+(endings[event.outcome]||stages[event.stage]):
@@ -65,12 +67,13 @@ export function callNotices(api){
    const id=event.ticketId;
    const ended=event.stage==='settled';
    const silent=event.handled||['cancelled','stale','conflict'].includes(event.outcome);
-   const failure=ended&&event.errorClass&&!event.fallbackUsed&&!silent;
+   const failure=ended&&event.errorClass&&(!event.fallbackUsed||event.purpose==='selection')&&!silent;
    if(failure){
      failures.set(id,event);
      while(failures.size>256)failures.delete(failures.keys().next().value);
    }else failures.delete(id);
    if(failures.size)return show(failures.values().next().value,true);
+   if(event.purpose==='selection'&&mode!=='verbose'){if(active===id)hide();return}
    const degraded=event.fallbackUsed||event.backupUsed||event.stage==='switching'||event.stage==='retrying'||event.attempt>1;
    if(silent||mode!=='verbose'&&(!degraded||mode==='failures')){
      if(active===id)hide();
